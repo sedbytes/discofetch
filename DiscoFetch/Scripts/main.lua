@@ -50,6 +50,10 @@ local function log(fmt, ...)
     UI.push(os.date("%H:%M  ") .. (msg:gsub(" %->.*$", "")))
 end
 
+-- Run a batch file in a minimized window that closes when it finishes.
+-- ("start x.bat" alone runs it with cmd /K, which leaves a prompt window open after every job.)
+local function runBatch(bat) os.execute('start "" /min cmd /c ""' .. bat .. '""') end
+
 local function baseName(path) return path:match("([^\\/]+)$") or path end
 
 local function readFile(p) local f = io.open(p, "rb"); if not f then return nil end local s = f:read("a"); f:close(); return s end
@@ -286,7 +290,7 @@ local function startJob(query)
     f:close()
     detail("downloading: %s", target)
     log(isUrl and "downloading %s" or "searching YouTube Music for '%s'", query)
-    os.execute('start "" /min ' .. q(bat))
+    runBatch(bat)
 
     waitFor("download", 1000, CFG.downloadTimeoutSec, function()
         local d = readFile(done)
@@ -338,7 +342,7 @@ local function startLocal(query)
     f:write('@echo off\r\nchcp 65001 >nul\r\ncopy /y "' .. path:gsub("%%", "%%%%") .. '" "' .. dst .. '" >nul\r\n')
     f:close()
     log("copying local file '%s'", baseName(path))
-    os.execute('start "" /min "' .. bat .. '"')
+    runBatch(bat)
     local last = -1
     waitFor("copy", 1000, 120, function()
         local h = io.open(dst, "rb")
