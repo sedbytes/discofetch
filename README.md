@@ -4,6 +4,8 @@ An unofficial [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) Lua mod for **Dead a
 to your library without leaving the game. Press **Ctrl+F10**, type a song name (or paste a YouTube link
 or a local file path), press **Enter**, and about 30 seconds later the song is in your song list, beat-mapped.
 
+![The DiscoFetch panel open over the title screen, with "Daft Punk - One More Time" typed in the search field](docs/screenshots/panel.jpg)
+
 DiscoFetch doesn't do its own beat detection. It drives the game's built-in song importer: the same
 decode, normalize, BeatThis beat analysis and save steps that the in-game "import song" button uses.
 The result is a normal imported song (`ImportedSongs\<name>\Audio.ogg` + `Meta.json`), the same as one
@@ -25,6 +27,10 @@ you imported by hand.
 
 Typical time per song is 25–40 s: about 5 s to download, 4 s to decode, 10–20 s for beat analysis,
 and a few seconds to encode.
+
+| Finding the beat | Imported |
+| --- | --- |
+| ![The panel log during an import, with the corner banner showing "Finding the beat"](docs/screenshots/importing.jpg) | ![The panel log after a finished import: 164 BPM, beat offset 61 ms, imported in 30 s](docs/screenshots/imported.jpg) |
 
 ## Requirements
 
@@ -78,7 +84,8 @@ While the panel is open, it takes the keyboard. Close it to get back to the game
 You can also add requests without the panel: append one line per song to `DiscoFetch\request.txt`.
 The mod reads it every second.
 
-Progress and errors go to `DiscoFetch\status.log`.
+The panel shows a short log of each step. `DiscoFetch\status.log` has the full detail, including file
+paths and the game's object names.
 
 ## Settings
 
@@ -99,8 +106,9 @@ See [`DiscoFetch/config.example.lua`](DiscoFetch/config.example.lua):
 - **Tempo changes:** only a single BPM is detected.
 - **YouTube 403s:** YouTube sometimes refuses downloads for a minute or two. DiscoFetch tries three
   times; if all three fail, enter the song again a little later.
-- **Level changes:** if you change level during the few seconds of decoding or analysis, the game can
-  discard the half-imported song. DiscoFetch notices this and retries (up to 3 times).
+- **Dropped songs:** the game sometimes discards a half-imported song, most often when you change level
+  during decoding or analysis, but it has also happened on the title screen. DiscoFetch notices this and
+  retries (up to 3 times).
 - **Game updates:** DiscoFetch calls the game's internal import functions
   (`PagodaSongCatalogSubsystem`), so a game update can break it.
 

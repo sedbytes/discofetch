@@ -69,7 +69,7 @@ function UI.build()
     panel:SetBrushColor(color(0.03, 0.01, 0.06, 0.98))
     panel:SetPadding(margin(28, 22))
     local ps = canvas:AddChildToCanvas(panel)
-    ps:SetAnchors({ Minimum = { X = 0.5, Y = 0.06 }, Maximum = { X = 0.5, Y = 0.06 } })
+    ps:SetAnchors({ Minimum = { X = 0.5, Y = 0.1 }, Maximum = { X = 0.5, Y = 0.1 } })
     ps:SetAlignment({ X = 0.5, Y = 0.0 })
     ps:SetAutoSize(true)
     ps:SetZOrder(10)
@@ -83,7 +83,20 @@ function UI.build()
     local sizer = new("/Script/UMG.SizeBox", tree)
     sizer:SetWidthOverride(720)
     local box = new("/Script/UMG.EditableTextBox", tree)
-    box:SetHintText(FText("artist - song   /   https://youtube.com/watch?v=...   /   C:\\Music\\song.mp3"))
+    box:SetHintText(FText("artist - song   /   YouTube link   /   audio file path"))
+    -- The default style is a light box with light-grey hint text; make it dark with light text instead.
+    -- The hint is drawn in the foreground color at reduced opacity, so this fixes both.
+    local fg, bg = slateColor(0.96, 0.95, 1.0, 1), slateColor(0.2, 0.11, 0.3, 1)
+    for _, step in ipairs({
+        function() box.WidgetStyle.BackgroundColor = bg end,
+        function() box.WidgetStyle.ForegroundColor = fg end,
+        function() box.WidgetStyle.FocusedForegroundColor = fg end,
+        function() box.WidgetStyle.TextStyle.ColorAndOpacity = fg end,
+        function() box:SetForegroundColor(color(0.96, 0.95, 1.0, 1)) end,
+    }) do
+        local ok, err = pcall(step)
+        if not ok then print("[DiscoFetch] input style: " .. tostring(err) .. "\n") end
+    end
     sizer:SetContent(box)
     addV(vbox, sizer, 14)
 

@@ -35,13 +35,22 @@ end
 local UI = dofile(ROOT .. "\\Scripts\\ui.lua")
 UI.stateFile = ROOT .. "\\ui_widgets.txt"
 
-local function log(fmt, ...)
+-- detail(): status.log and the UE4SS console only. log(): also shown in the in-game panel,
+-- minus any trailing " -> <path>" so the panel stays short and does not show folder names.
+local function detail(fmt, ...)
     local msg = string.format(fmt, ...)
     print("[DiscoFetch] " .. msg .. "\n")
-    UI.push(os.date("%H:%M  ") .. msg)
     local f = io.open(STATUS_FILE, "a")
     if f then f:write(os.date("%H:%M:%S ") .. msg .. "\n"); f:close() end
+    return msg
 end
+
+local function log(fmt, ...)
+    local msg = detail(fmt, ...)
+    UI.push(os.date("%H:%M  ") .. (msg:gsub(" %->.*$", "")))
+end
+
+local function baseName(path) return path:match("([^\\/]+)$") or path end
 
 local function readFile(p) local f = io.open(p, "rb"); if not f then return nil end local s = f:read("a"); f:close(); return s end
 local function trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
@@ -77,7 +86,7 @@ local refreshing, refreshTicks, refreshRuns = false, 0, 0
 local newSongs = {}
 NotifyOnNewObject("/Script/Pagoda.PagodaSong", function(obj)
     table.insert(newSongs, obj)
-    if busy then log("game created song object %s", obj:GetFullName()) end
+    if busy then detail("game created song object %s", obj:GetFullName()) end
 end)
 
 local current = nil   -- query being processed
@@ -131,18 +140,19 @@ local function importIntoGame(job)
     local function retryLost()
         job.attempts = (job.attempts or 1) + 1
         if job.attempts > 3 then
-            finish("the game kept discarding '%s' (level changes during import?) - try again from a menu", job.title)
+            finish("the game kept dropping '%s' mid-import - try again (from a menu if you were changing levels)", job.title)
             return
         end
-        log("song was cleaned up mid-import (level change?) - retrying in 5s (attempt %d/3)", job.attempts)
-        UI.setStage("Level changed - retrying '" .. job.title .. "'")
+        log("the game dropped the song mid-import - retrying in 5s (attempt %d/3)", job.attempts)
+        UI.setStage("Retrying '" .. job.title .. "'")
         ExecuteWithDelay(5000, function() importIntoGame(job) end)
     end
     onGame(function()
         local cat = catalog()
-        if not cat then error("song catalog subsystem not found") end
+        if not cat then error("song catalog subsystem not found", 0) end
         before = #newSongs
-        log("decoding %s", job.file)
+        log("decoding '%s'", job.title)
+        detail("decoding %s", job.file)
         UI.setStage("Decoding '" .. job.title .. "'")
         cat:LoadNewSongRawDataForImport(job.file, nil)
     end, function()
@@ -154,9 +164,9 @@ local function importIntoGame(job)
                     if os.clock() - job.seenAt >= 3 then return s end
                 elseif job.seenAt then
                     job.lost = true
-                    error("song object discarded")
+                    error("song object discarded", 0)
                 elseif i == #newSongs then
-                    error("the game rejected the audio file (song object discarded right away)")
+                    error("the game rejected the audio file (song object discarded right away)", 0)
                 end
             end
         end, function(ok, s)
@@ -166,7 +176,8 @@ local function importIntoGame(job)
             end
             song = s
             onGame(function()
-                log("decoded -> %s. analysing beats (BeatThis)...", pathName(song))
+                detail("decoded -> %s", pathName(song))
+                log("decoded, finding the beat (BeatThis)...")
                 local okN, eN = pcall(function() song:SetName(FText(job.title)) end)
                 if not okN then log("SetName failed: %s", tostring(eN)) end
                 if job.artist ~= "" and job.artist ~= "NA" then
@@ -177,12 +188,12 @@ local function importIntoGame(job)
                 catalog():AnalyseSong(song, nil)
             end, function()
                 waitGame("analyse", CFG.analyseTimeoutSec, function()
-                    if not song:IsValid() then job.lost = true; error("song object discarded") end
+                    if not song:IsValid() then job.lost = true; error("song object discarded", 0) end
                     return song.AnalyseResult.bAnalyseSuccessful
                 end, function(analysed)
                     if job.lost then return retryLost() end
                     onGame(function()
-                        if not song:IsValid() then error("song object was garbage collected") end
+                        if not song:IsValid() then error("song object was garbage collected", 0) end
                         if analysed then
                             local r = song.AnalyseResult
                             log("analysis ok: %.2f BPM, beat offset %d ms, fit %.3f", r.Tempo, r.BeatOffset, r.FitQuality)
@@ -194,7 +205,7 @@ local function importIntoGame(job)
                         catalog():TryAddAndSaveImportedSong(song, nil)
                     end, function()
                         waitGame("save", CFG.saveTimeoutSec, function()
-                            if not song:IsValid() then job.lost = true; error("song object discarded") end
+                            if not song:IsValid() then job.lost = true; error("song object discarded", 0) end
                             return catalog():IsSongSavedOnDisk(song)
                         end, function(saved)
                             if job.lost then return retryLost() end
@@ -273,7 +284,8 @@ local function startJob(query)
         cmd(target) .. " >> " .. q(logf) .. " 2>&1\r\n)\r\n" ..
         "if not exist " .. q(done) .. " echo fail > " .. q(failf) .. "\r\n")
     f:close()
-    log("downloading: %s", target)
+    detail("downloading: %s", target)
+    log(isUrl and "downloading %s" or "searching YouTube Music for '%s'", query)
     os.execute('start "" /min ' .. q(bat))
 
     waitFor("download", 1000, CFG.downloadTimeoutSec, function()
@@ -283,11 +295,11 @@ local function startJob(query)
             local l = readFile(logf) or ""
             local last
             for e in l:gmatch("ERROR:[^\r\n]*") do last = e end
-            error("yt-dlp: " .. (last or "failed"))
+            error("yt-dlp: " .. (last or "failed"), 0)
         end
         return false
     end, function(ok)
-        if not ok then return finish("download failed (see %s)", logf) end
+        if not ok then return finish("download failed (details in jobs\\%s)", baseName(logf)) end
         local title, artist, file = (readFile(done):match("([^\r\n]+)")):match("^(.-)\t(.-)\t(.+)$")
         log("downloaded '%s' by '%s'", title, artist)
         UI.setStage("Downloaded '" .. trim(title) .. "'")
@@ -314,7 +326,7 @@ local function startLocal(query)
     local job = { title = title, artist = "", file = path, started = jobStarted, cleanup = {} }
     if not path:find("[\128-\255]") then
         if not fileExists(path) then return finish("file not found: %s", path) end
-        log("importing local file %s", path)
+        log("importing local file '%s'", baseName(path))
         return importIntoGame(job)
     end
     -- Lua's io and the game both use the ANSI code page, so neither can open non-ASCII paths.
@@ -325,7 +337,7 @@ local function startLocal(query)
     if not f then return finish("cannot write %s", bat) end
     f:write('@echo off\r\nchcp 65001 >nul\r\ncopy /y "' .. path:gsub("%%", "%%%%") .. '" "' .. dst .. '" >nul\r\n')
     f:close()
-    log("copying local file %s", path)
+    log("copying local file '%s'", baseName(path))
     os.execute('start "" /min "' .. bat .. '"')
     local last = -1
     waitFor("copy", 1000, 120, function()
