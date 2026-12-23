@@ -95,7 +95,7 @@ See [`DiscoFetch/config.example.lua`](DiscoFetch/config.example.lua):
 | --- | --- | --- |
 | `ytdlp` | `"yt-dlp"` | path to yt-dlp, or a name on PATH |
 | `ffmpegDir` | `nil` | folder with ffmpeg.exe; `nil` = PATH |
-| `keepDownloads` | `false` | keep the mp3 and job files after a successful import |
+| `keepJobFiles` | `false` | keep the job `.bat`/`.log` files after a successful import |
 | `debug` | `false` | enables `!debug`, `!uistate`, `!shot`, `!cmd <console command>`, `!delete <uniqueId>` in `request.txt` |
 
 ## Known limits
@@ -109,6 +109,8 @@ See [`DiscoFetch/config.example.lua`](DiscoFetch/config.example.lua):
 - **Dropped songs:** the game sometimes discards a half-imported song, most often when you change level
   during decoding or analysis, but it has also happened on the title screen. DiscoFetch notices this and
   retries (up to 3 times).
+- **Keep the `downloads` folder:** the game records each song's original audio file and refuses to
+  play the song ("Original source file no longer exists") if it is deleted or moved.
 - **Game updates:** DiscoFetch calls the game's internal import functions
   (`PagodaSongCatalogSubsystem`), so a game update can break it.
 

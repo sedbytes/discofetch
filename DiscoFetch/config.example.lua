@@ -7,8 +7,9 @@ return {
     -- Folder containing ffmpeg.exe. Leave nil if ffmpeg is on PATH.
     -- ffmpegDir = [[C:\Tools\ffmpeg\bin]],
 
-    -- Keep the downloaded mp3 and job files after a successful import (they are deleted by default).
-    -- keepDownloads = false,
+    -- Keep the job .bat/.log files after a successful import (they are deleted by default).
+    -- Downloaded audio is always kept: the game refuses a song whose original file is gone.
+    -- keepJobFiles = false,
 
     -- Enable the troubleshooting commands (!debug, !uistate, !shot, !cmd, !delete) in request.txt.
     -- debug = false,

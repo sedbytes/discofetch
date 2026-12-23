@@ -8,7 +8,7 @@
 local CFG = {
     ytdlp              = "yt-dlp",  -- path to yt-dlp.exe, or a name found on PATH
     ffmpegDir          = nil,       -- folder containing ffmpeg.exe; nil = let yt-dlp find it on PATH
-    keepDownloads      = false,     -- keep the downloaded mp3 and job files after a successful import
+    keepJobFiles       = false,     -- keep the job .bat/.log files after a successful import (audio is always kept)
     debug              = false,     -- enable !debug, !uistate, !shot, !cmd and !delete in request.txt
     downloadTimeoutSec = 300,
     decodeTimeoutSec   = 90,
@@ -232,7 +232,7 @@ local function importIntoGame(job)
                                     if stable >= 3 or os.time() > deadline or (size < 0 and os.time() > deadline - 150) then
                                         onGame(function()
                                             pcall(function() catalog():UnloadSongRawDataAfterImport(song) end)
-                                            if job.cleanup and not CFG.keepDownloads then
+                                            if job.cleanup and not (CFG.keepJobFiles or CFG.keepDownloads) then
                                                 for _, p in ipairs(job.cleanup) do os.remove(p) end
                                             end
                                             local bpm = song.AnalyseResult.bAnalyseSuccessful and string.format(" (%.0f BPM)", song.AnalyseResult.Tempo) or ""
@@ -308,7 +308,8 @@ local function startJob(query)
         log("downloaded '%s' by '%s'", title, artist)
         UI.setStage("Downloaded '" .. trim(title) .. "'")
         importIntoGame({ title = trim(title), artist = trim(artist), file = trim(file), started = jobStarted,
-                         cleanup = { trim(file), bat, logf, done } })
+                         cleanup = { bat, logf, done } })   -- keep the mp3: the game plays from its imported ogg but
+                         -- refuses the song if the original file it recorded is gone
     end)
 end
 
@@ -353,7 +354,7 @@ local function startLocal(query)
         return settled
     end, function(ok)
         if not ok then os.remove(bat); return finish("file not found or unreadable: %s", path) end
-        job.file, job.cleanup = dst, { dst, bat }
+        job.file, job.cleanup = dst, { bat }   -- keep the copy: the game records it as the source file
         importIntoGame(job)
     end)
 end
