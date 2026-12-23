@@ -1,0 +1,11 @@
+# per-user settings and runtime files written by the mod
+DiscoFetch/config.lua
+DiscoFetch/downloads/
+DiscoFetch/jobs/
+DiscoFetch/request.txt
+DiscoFetch/status.log
+DiscoFetch/ui_widgets.txt
+
+# release builds
+dist/
+*.zip
