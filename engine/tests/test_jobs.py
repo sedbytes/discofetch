@@ -51,3 +51,13 @@ def test_banner_shows_every_job(lanes):
     jobs.stage(b, None)
     jobs.stage(b, None)
     assert jobs.text(3) == "C"
+
+
+def test_a_job_that_cannot_start_does_not_block_its_lane():
+    lua = lua54.LuaRuntime()
+    errors, started = [], []
+    jobs = lua.execute(f"return dofile([[{JOBS}]])").new(lua.table(game=1), lambda: 0, lambda job, err: errors.append((job.n, str(err))))
+    jobs.run("game", lua.table(n=1), lua.eval("function() error('broken', 0) end"))
+    jobs.run("game", lua.table(n=2), lambda j: started.append(j.n))
+    jobs.pump()
+    assert errors == [(1, "broken")] and started == [2] and jobs.count("game") == (1, 0)

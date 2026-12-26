@@ -120,10 +120,15 @@ local function pathName(o) local f = o:GetFullName(); return f:match("^%S+%s+(.+
 
 -- Downloads, stem analyses and game imports each run in their own lane, at the same time. The game can only
 -- import one song at a time, because the only way to find its new song object is by the order they appear.
-local jobs = Jobs.new({ download = math.max(1, CFG.maxDownloads), engine = math.max(1, CFG.stemJobs), game = 1 })
+local analysing = {}  -- work folder -> true while the stem engine is busy with it
+local finish
+local jobs = Jobs.new({ download = math.max(1, CFG.maxDownloads), engine = math.max(1, CFG.stemJobs), game = 1 }, os.time,
+    function(job, err)
+        if job.dir then analysing[job.dir] = nil end
+        finish(job, "error: %s", tostring(err))
+    end)
 UI.getStage = function() return jobs.text(4) end
 local asked = {}      -- what was typed -> true while it is being worked on
-local analysing = {}  -- work folder -> true while the stem engine is busy with it
 local picker          -- the panel's stem picker (created below)
 local refreshing, refreshTicks, refreshRuns = false, 0, 0
 
@@ -135,7 +140,7 @@ NotifyOnNewObject("/Script/Pagoda.PagodaSong", function(obj)
 end)
 
 -- The job is over: say how it went and free its lane. Messages starting with a word in CAPITALS are good news.
-local function finish(job, fmt, ...)
+function finish(job, fmt, ...)
     local text = log("%s", string.format(fmt, ...))
     local good, rest = text:match("^(%u%u+) (.*)$")
     jobs.stage(job, good and (good:sub(1, 1) .. good:sub(2):lower() .. " " .. rest):gsub(" %->.*$", "") or "Failed: " .. text, 12)
@@ -655,7 +660,11 @@ picker = Picker.new(Stems, CFG, {
 UI.getView, UI.onFilter = function() return picker.view() end, function(t) return picker.setFilter(t) end
 local lastPicked
 local function pickedId() local s = selectedSong(); return s and s.ImportedSongUniqueId end
-UI.onOpen = function() picker.opened(); lastPicked = pickedId() end
+UI.onOpen = function()
+    list = nil          -- may be gone since the last time
+    picker.opened()
+    lastPicked = pickedId()
+end
 UI.onClick = function(id)
     local filtering = picker.library
     picker.click(id)

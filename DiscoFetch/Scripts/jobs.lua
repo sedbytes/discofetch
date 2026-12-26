@@ -5,8 +5,8 @@
 
 local J = {}
 
--- limits: { lane = how many jobs may run in it at once }
-function J.new(limits, clock)
+-- limits: { lane = how many jobs may run in it at once }; onError(job, err) is called if a job cannot start
+function J.new(limits, clock, onError)
     local self = { limits = limits, waiting = {}, running = {}, stages = {} }
     clock = clock or os.time
     for lane in pairs(limits) do self.waiting[lane], self.running[lane] = {}, 0 end
@@ -18,7 +18,11 @@ function J.new(limits, clock)
                 local w = table.remove(list, 1)
                 self.running[lane] = self.running[lane] + 1
                 w.job.lane, w.job.queued = lane, nil
-                w.fn(w.job)
+                local ok, err = pcall(w.fn, w.job)
+                if not ok then
+                    self.release(w.job)         -- or the lane would stay blocked
+                    if onError then onError(w.job, err) end
+                end
             end
         end
     end
