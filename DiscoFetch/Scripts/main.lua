@@ -613,7 +613,12 @@ picker = Picker.new(Stems, CFG, {
     end,
 })
 UI.getView, UI.onFilter = function() return picker.view() end, function(t) return picker.setFilter(t) end
-UI.onClick = function(id) picker.click(id) end
+UI.onClick = function(id)
+    local filtering = picker.library
+    picker.click(id)
+    -- Leaving the song list: drop the filter text, or the next Enter would fetch it as a song name.
+    if filtering and not picker.library then UI.takeInput() end
+end
 
 local function debugSongs()
     onGame(function()
