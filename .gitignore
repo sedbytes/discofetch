@@ -5,6 +5,9 @@ DiscoFetch/jobs/
 DiscoFetch/request.txt
 DiscoFetch/status.log
 DiscoFetch/ui_widgets.txt
+DiscoFetch/settings.txt
+DiscoFetch/pending.tsv
+DiscoFetch/stems/
 
 # release builds
 dist/

@@ -92,9 +92,9 @@ function P.new(S, cfg, hooks)
         v.title = "Sync '" .. j.title .. "' to:" .. (#self.ready > 1 and string.format("   (1 of %d waiting)", #self.ready) or "")
         for _, key in ipairs(j.results.keys) do
             local r = j.results.rows[key]
-            if #v.slots < P.SLOTS - 1 then table.insert(v.slots, { id = "row:" .. key, text = rowText(r), on = sel[key], off = r.none }) end
+            if #v.slots < P.SLOTS - 1 then table.insert(v.slots, { id = "row:" .. key, text = rowText(r), on = sel[key] or false, off = r.none }) end
         end
-        if not j.songId then table.insert(v.slots, { id = "row:game", text = "Game's own analysis", on = sel.game }) end
+        if not j.songId then table.insert(v.slots, { id = "row:game", text = "Game's own analysis", on = sel.game or false }) end
 
         local grid, why = chosenGrid()
         if grid ~= "game" and grid ~= "combine" then

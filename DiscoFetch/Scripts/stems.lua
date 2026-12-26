@@ -92,7 +92,7 @@ function S.results(dir)
         local c = {}
         for field in (line .. "\t"):gmatch("([^\t]*)\t") do c[#c + 1] = field end
         local kind, key = c[1], c[2]
-        if kind == "song" then r.duration = tonumber(c[2])
+        if kind == "song" then r.duration, r.model = tonumber(c[2]), c[3]
         elseif kind == "best" then r.best = key
         elseif kind == "none" then
             r.keys[#r.keys + 1] = key
@@ -112,6 +112,12 @@ function S.results(dir)
         for _, k in ipairs(r.keys) do if not r.rows[k].none then r.best = k; break end end
     end
     return r
+end
+
+-- Results from an earlier run, unless they were made with a different model than the one set now.
+function S.cached(dir)
+    local r = S.results(dir)
+    return r and r.model == cfg.stemModel and r or nil
 end
 
 -- Build the grid to give the game.

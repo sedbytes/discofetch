@@ -17,7 +17,7 @@ local CFG = {
     stemDevice         = "auto",    -- "auto" uses the GPU when there is one; "cpu" never does
     engineDir          = nil,       -- where engine\setup.ps1 installed the stem engine; nil = %USERPROFILE%\.discofetch
     stemTimeoutSec     = 3600,
-    debug              = false,     -- enable !debug, !uistate, !shot, !cmd and !delete in request.txt
+    debug              = false,     -- enable !debug, !uistate, !click, !shot, !cmd and !delete in request.txt
     downloadTimeoutSec = 300,
     decodeTimeoutSec   = 90,
     analyseTimeoutSec  = 120,
@@ -131,7 +131,7 @@ local function finish(msg, ...)
     if msg then log(msg, ...) end
     local text = msg and string.format(msg, ...) or "error"
     local good, rest = text:match("^(%u[%u%-]+) (.*)$")
-    if good == "IMPORTED" or good == "RE-SYNCED" or good == "READY" then
+    if good == "IMPORTED" or good == "RE-SYNCED" or good == "ANALYSED" then
         UI.setStage((good:sub(1, 1) .. good:sub(2):lower() .. " " .. rest):gsub(" %->.*$", ""), 12)
     else
         UI.setStage("Failed: " .. text, 12)
@@ -343,7 +343,7 @@ local function stemsThenImport(job)
     end
     job.dir = Stems.workDir(job.file)
     if not job.dir then return finish("cannot read %s", job.file) end
-    job.results = Stems.results(job.dir)
+    job.results = Stems.cached(job.dir)
     if job.results then return offerPick(job) end
     log("separating stems of '%s'", job.title)
     local t0 = os.time()
@@ -524,7 +524,9 @@ local function resyncInGame(job, sync)
         end
         log("re-syncing '%s'", job.title)
         UI.setStage("Re-syncing '" .. job.title .. "'")
-        catalog():LoadExistingSongRawDataForImport(song, nil)
+        -- From the original file: LoadExistingSongRawDataForImport would re-encode the game's own ogg,
+        -- losing a little quality and 70 ms of the ending every time.
+        catalog():LoadRawDataForExistingImportedSong(song, job.file, nil)
     end, function()
         waitGame("load", CFG.decodeTimeoutSec, function() return song:GetEndTimeWithRawData() > 0 end, function(loaded)
             if not loaded then return finish("the game could not load '%s'; nothing was changed", job.title) end
@@ -588,7 +590,7 @@ picker = Picker.new(Stems, CFG, {
                 if results then job.results = results else log("could not analyse %s: %s", Stems.label(combo), why) end
                 picker.combined(job, combo)
                 UI.touch()
-                finish(results and "READY %s analysed" or "%s could not be analysed", Stems.label(combo))
+                finish(results and "ANALYSED %s" or "%s could not be analysed", Stems.label(combo))
             end)
         end)
     end,
@@ -599,7 +601,7 @@ picker = Picker.new(Stems, CFG, {
         deferTask(function()
             busy, current = true, job.title
             job.dir = Stems.workDir(job.file)
-            job.results = job.dir and Stems.results(job.dir)
+            job.results = job.dir and Stems.cached(job.dir)
             if job.results then return offerPick(job) end
             log("separating stems of '%s'", job.title)
             runEngine(job, nil, function(results, why)
@@ -659,6 +661,8 @@ local function enqueue(q)
         return log("uistate: open=%s lines=%d dirty=%s stage=%s refreshing=%s ticks=%d runs=%d",
             tostring(UI.open), #UI.lines, tostring(UI.dirty), tostring(UI.stage), tostring(refreshing), refreshTicks, refreshRuns)
     end
+    local control = CFG.debug and q:match("^!click%s+(%S+)")
+    if control then return ExecuteInGameThread(function() picker.view(); picker.click(control); UI.touch() end) end
     if CFG.debug and q == "!shot" then q = "!cmd shot showui" end
     if CFG.debug and q:find("^!cmd ") then
         local c = q:sub(6)

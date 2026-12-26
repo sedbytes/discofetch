@@ -4,9 +4,12 @@ An unofficial [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) Lua mod for **Dead a
 to your library without leaving the game. Press **Ctrl+F10**, type a song name (or paste a YouTube link
 or a local file path), press **Enter**, and about 30 seconds later the song is in your song list, beat-mapped.
 
+With the optional **stem engine**, DiscoFetch also splits each song into drums, bass, vocals, guitar, piano and
+the rest, finds the beat of each one, and lets you pick which stem the song syncs to.
+
 ![The DiscoFetch panel open over the title screen, with "Daft Punk - One More Time" typed in the search field](docs/screenshots/panel.jpg)
 
-DiscoFetch doesn't do its own beat detection. It drives the game's built-in song importer: the same
+Without the stem engine, DiscoFetch does no beat detection of its own. It drives the game's built-in song importer: the same
 decode, normalize, BeatThis beat analysis and save steps that the in-game "import song" button uses.
 The result is a normal imported song (`ImportedSongs\<name>\Audio.ogg` + `Meta.json`), the same as one
 you imported by hand.
@@ -19,7 +22,10 @@ you imported by hand.
    - A typed song name searches YouTube Music's *songs* results first, which gives studio audio
      without music-video intros or skits. If that finds nothing, it falls back to a plain YouTube search.
    - A pasted link is downloaded as-is.
-   - A local `.mp3` / `.ogg` / `.wav` / `.flac` path is used directly, with no download.
+   - A local `.mp3` / `.ogg` / `.wav` / `.flac` path is used directly, with no download. Files above 48 kHz
+     are first converted to a FLAC copy, because the game's beat analysis never finishes on them.
+   - Downloads are saved as FLAC, MP3 or WAV; choose in the panel. FLAC and WAV avoid a second lossy
+     encode, but can't sound better than YouTube's own audio.
 2. **Imports it with the game's own code:** decode, beat analysis (BPM, beat offset, fit quality),
    then save. The title and artist come from the video or file metadata.
 3. **Shows progress:** a small banner in the top-right corner shows each step (Downloading, Decoding,
@@ -31,6 +37,53 @@ and a few seconds to encode.
 | Finding the beat | Imported |
 | --- | --- |
 | ![The panel log during an import, with the corner banner showing "Finding the beat"](docs/screenshots/importing.jpg) | ![The panel log after a finished import: 164 BPM, beat offset 61 ms, imported in 30 s](docs/screenshots/imported.jpg) |
+
+## Stem sync
+
+The game finds the beat in the full mix, and vocals or synths can pull it off. A single stem is often much
+clearer: on "Sweet Dreams", 76% of the beats found in the full mix land on the grid, against 100% for the drums.
+
+When a song has been analysed, it waits in the panel until you choose:
+
+- **Tick a row** to sync to that stem. *On beat* is how many of the detected beats fit the BPM; *heard* is how
+  much of the song has a beat in that stem. You want both high. Drums are usually best.
+- **Tick several stems** to analyse them together. This takes a few extra seconds.
+- **Half BPM / Double BPM** keep the song in sync: every beat that remains is still on a detected beat. Half BPM
+  starts on the downbeats. The game only accepts 50 to 320 BPM.
+- **Shift half a beat** moves the grid if it landed on the off-beats. With Half BPM, it switches to the other
+  set of beats.
+- **Tempo sections** appears when one BPM doesn't fit, such as a live drummer who drifts. It follows the tempo
+  with several sections.
+- **Game's own analysis** imports the song as if stem sync were off.
+
+Press **Enter** with an empty text box, or click **Import**, to continue. Songs that are waiting are still there
+after you restart the game.
+
+**My songs** lists the songs you've already imported. Type to filter, click one, and pick a new sync for it. The
+original audio file must still be in place, and the song must not be playing.
+
+**Keep stems** saves the separated audio in `DiscoFetch\stems` (roughly 40 MB per song). When it's off, the audio is
+deleted after importing and made again if you need it. The BPM results are always kept, so choosing a different
+single stem later is instant.
+
+### Install the stem engine
+
+It needs about 4 GB of disk space, and an NVIDIA graphics card is strongly recommended. Install
+[uv](https://docs.astral.sh/uv/), then run the setup script from a copy of this repository:
+
+```powershell
+winget install astral-sh.uv
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File engine\setup.ps1
+```
+
+Add `-Cpu` if you don't have an NVIDIA card; it works, but a song takes 10 minutes or more. Everything goes into
+`%USERPROFILE%\.discofetch`; delete that folder to uninstall it. Restart the game afterwards.
+
+On an RTX 5070, a 3 to 4 minute song takes 50 to 80 seconds with the game open. It uses the graphics card at the same
+time as the game, so expect lower frame rates if you play meanwhile. Set `stemDevice = "cpu"` to avoid that.
 
 ## Requirements
 
@@ -76,7 +129,7 @@ To uninstall, delete the `DiscoFetch` folder. To remove UE4SS entirely, delete `
 | Key | Action |
 | --- | --- |
 | Ctrl+F10 | open or close the panel |
-| Enter | fetch and import what's in the text box |
+| Enter | fetch what's in the text box; if it's empty, import the waiting song |
 | Esc | close the panel |
 
 While the panel is open, it takes the keyboard. Close it to get back to the game.
@@ -95,15 +148,22 @@ See [`DiscoFetch/config.example.lua`](DiscoFetch/config.example.lua):
 | --- | --- | --- |
 | `ytdlp` | `"yt-dlp"` | path to yt-dlp, or a name on PATH |
 | `ffmpegDir` | `nil` | folder with ffmpeg.exe; `nil` = PATH |
+| `downloadFormat` | `"flac"` | `"flac"`, `"mp3"` or `"wav"`; the panel's choice wins |
+| `stemSync` | `true` | pick a stem before importing (needs the stem engine); the panel's choice wins |
+| `keepStems` | `false` | keep the separated audio; the panel's choice wins |
+| `stemModel` | `"bs-roformer-sw"` | or `"htdemucs_ft"` (drums, bass, vocals, other) |
+| `stemDevice` | `"auto"` | `"cpu"` never uses the graphics card |
+| `engineDir` | `nil` | where the stem engine is installed; `nil` = `%USERPROFILE%\.discofetch` |
 | `keepJobFiles` | `false` | keep the job `.bat`/`.log` files after a successful import |
-| `debug` | `false` | enables `!debug`, `!uistate`, `!shot`, `!cmd <console command>`, `!delete <uniqueId>` in `request.txt` |
+| `debug` | `false` | enables `!debug`, `!uistate`, `!click <control>`, `!shot`, `!cmd <console command>`, `!delete <uniqueId>` in `request.txt` |
 
 ## Known limits
 
-- **Beat timing:** it's whatever the game's analysis finds. Songs with a weak or changing beat can come
-  out slightly off. Check the fit value in `status.log` (below about 0.7 is suspect) and fix the song
-  in the game's song editor.
-- **Tempo changes:** only a single BPM is detected.
+- **Beat timing without stem sync:** it's whatever the game's analysis finds. Songs with a weak or changing beat
+  can come out slightly off. Check the fit value in `status.log` (below about 0.7 is suspect), then re-sync the song
+  to a stem or fix it in the game's song editor.
+- **Tempo changes** need the stem engine; the game's own analysis finds a single BPM.
+- **Stems without a beat:** vocals, piano and "other" often have no steady beat. The panel says so.
 - **YouTube 403s:** YouTube sometimes refuses downloads for a minute or two. DiscoFetch tries three
   times; if all three fail, enter the song again a little later.
 - **Dropped songs:** the game sometimes discards a half-imported song, most often when you change level
@@ -126,12 +186,25 @@ See [`DiscoFetch/config.example.lua`](DiscoFetch/config.example.lua):
   `FindAllOf` doesn't see objects created after UE4SS started.
 - **Waiting for the encode:** after "saved", the game encodes `Audio.ogg` in the background, and
   unloading the raw audio too early writes a silent file. The mod waits for the file size to stop changing.
-- **The panel:** a UMG widget built at runtime (no `.pak` needed).
+- **The panel:** a UMG widget built at runtime (no `.pak` needed). Its controls are check boxes read four times
+  a second, since a click callback would crash.
+- **Setting the sync:** `PagodaSong:SetTempoAndBeatOffset(bpm, ms)` after `ApplyAnalyseResult`, and
+  `SongCrafterData.CustomTempoSections` for tempo sections.
+- **Re-syncing:** `LoadRawDataForExistingImportedSong` with the original file, set the tempo, then
+  `TryAddAndSaveImportedSong`. Don't use `RenameImportedSong` to save: without the raw audio loaded, it deletes the song.
+- **The stem engine** (`engine/`, a Python package called `discostems`) runs as a separate low-priority process and
+  writes a tab-separated results file. It separates with BS-Roformer-SW through
+  [audio-separator](https://github.com/nomadkaraoke/python-audio-separator) and finds beats with
+  [Beat This!](https://github.com/CPJKU/beat_this). Its full-mix results match the game's own analysis closely.
+- **Tests:** `engine\setup.ps1 -Dev`, then `python -m pytest engine` with the engine's Python.
 
 ## Legal
 
 DiscoFetch only automates tools you install yourself. You're responsible for what you download and for
 following YouTube's terms and your local copyright law. Importing audio you own (local files) needs no
 downloader at all.
+
+The setup script downloads the stem and beat models from their own hosts; they aren't part of this repository and
+have their own terms. No clear licence was found for the BS-Roformer-SW weights, so check before any commercial use.
 
 MIT licensed. See [LICENSE](LICENSE).

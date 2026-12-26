@@ -108,6 +108,7 @@ def test_limits_and_empty_stems(S):
     assert mod.grid(r.rows["piano"], lua.table(factor=1))[0] is None
     assert r.best == "drums"
     assert mod.results(str(tmp / "nowhere")) is None
+    assert r.model == "m" and mod.cached(d) is None     # made with another model than the configured one
 
 
 def test_start_and_poll(S):
