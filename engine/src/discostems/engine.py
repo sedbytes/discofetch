@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import Executor, Future
 from pathlib import Path
 from typing import Callable
 
@@ -66,27 +67,24 @@ def load_separator(engine_dir: Path, model: str):
     return sep
 
 
-def separate(audio: np.ndarray, rate: int, out_dir: Path, engine_dir: Path, model: str, progress: Progress) -> list[str]:
-    """Write one FLAC per stem into out_dir and return the stem names."""
+def separate(sep, audio: np.ndarray, rate: int, out_dir: Path, pool: Executor, progress: Progress) -> tuple[dict[str, np.ndarray], int, list[Future]]:
+    """Return the stems, their sample rate, and the pending writes of one FLAC per stem into out_dir."""
     import gc
 
     import soundfile
     import torch
 
-    progress("Loading the stem model", 2)
-    sep = load_separator(engine_dir, model)
     _report_batches(progress, 5, 80)
     progress("Separating stems", 5)
     stems = {name.lower(): data for name, data in sep.separate_numpy(audio, rate).items()}
     out_dir.mkdir(parents=True, exist_ok=True)
     names = [n for n in STEM_ORDER if n in stems] + sorted(set(stems) - set(STEM_ORDER))
-    for name in names:
-        soundfile.write(str(out_dir / f"{name}.flac"), np.clip(stems[name], -1, 1), sep.sample_rate, subtype="PCM_16")
-    del sep, stems
+    stems = {name: np.clip(stems[name], -1, 1) for name in names}
+    writes = [pool.submit(soundfile.write, str(out_dir / f"{n}.flac"), a, sep.sample_rate, subtype="PCM_16") for n, a in stems.items()]
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
-    return names
+    return stems, sep.sample_rate, writes
 
 
 class BeatTracker:

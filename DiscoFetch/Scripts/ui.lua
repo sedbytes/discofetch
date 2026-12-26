@@ -4,15 +4,15 @@
 --   * Toast (top-right): current stage while a job runs, fades after completion.
 -- Every function here must run on the game thread.
 
-local UI = { open = false, lines = {}, stage = nil, stageUntil = 0, dirty = true }
+local UI = { open = false, lines = {}, stage = nil, dirty = true }
 local W = {}                 -- widget refs
 local MAX_LINES = 6
 
 -- Clickable controls. Binding a click callback crashes on UE 5.8, so each one is a check box drawn as
 -- plain text, and refresh() looks for boxes whose state is not what we last set: those were clicked.
-local POOLS = { options = 6, slots = 10, tweaks = 5, actions = 2 }
+local POOLS = { options = 7, slots = 10, tweaks = 5, actions = 3 }
 local controls = {}          -- pool name -> list of { box, label, id, on, off, shown, text }
-UI.getView, UI.onClick, UI.onFilter = nil, nil, nil     -- set by main.lua
+UI.getView, UI.onClick, UI.onFilter, UI.onOpen, UI.getStage = nil, nil, nil, nil, nil     -- set by main.lua
 UI.viewDirty = true
 
 local ON, OFF, DISABLED = { 1.0, 0.35, 0.8, 1 }, { 0.88, 0.88, 0.94, 1 }, { 0.5, 0.48, 0.55, 1 }
@@ -267,7 +267,11 @@ function UI.setOpen(open)
     if open == UI.open then return end
     UI.open = open
     W.panel:SetVisibility(open and VIS_VISIBLE or VIS_COLLAPSED)
-    if open then focusInput() else releaseInput() end
+    if open then
+        focusInput()
+        local ok, err = pcall(function() if UI.onOpen then UI.onOpen() end end)
+        if not ok then print("[DiscoFetch] panel: " .. tostring(err) .. "\n") end
+    else releaseInput() end
     UI.dirty, UI.viewDirty = true, true
 end
 
@@ -288,18 +292,6 @@ function UI.push(line)
     UI.dirty = true
 end
 
--- stage: text to show in the toast; holdSec keeps it visible after the job ends.
-function UI.setStage(stage, holdSec)
-    UI.stage = stage
-    UI.stageUntil = holdSec and (os.time() + holdSec) or math.huge
-    UI.dirty = true
-end
-
-function UI.clearStage(afterSec)
-    UI.stageUntil = os.time() + (afterSec or 0)
-    UI.dirty = true
-end
-
 -- Panel controls: clicks, then the filter text, then redraw. An error here must not stop the log or toast.
 local function refreshControls()
     if not UI.open or not valid(W.root) then return end
@@ -311,7 +303,8 @@ end
 function UI.refresh()
     local ok, err = pcall(refreshControls)
     if not ok then print("[DiscoFetch] panel: " .. tostring(err) .. "\n") end
-    if UI.stage and os.time() >= UI.stageUntil then UI.stage = nil; UI.dirty = true end
+    local stage = UI.getStage and UI.getStage()          -- what the banner should say now
+    if stage ~= UI.stage then UI.stage, UI.dirty = stage, true end
     if not UI.dirty then return end
     if not UI.open and not UI.stage then
         if valid(W.toast) then W.toast:SetVisibility(VIS_COLLAPSED) end

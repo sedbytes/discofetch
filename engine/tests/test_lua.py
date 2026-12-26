@@ -25,7 +25,7 @@ def S(tmp_path):
     return mod, lua, ran, tmp_path
 
 
-@pytest.mark.parametrize("name", ["main.lua", "ui.lua", "stems.lua", "picker.lua"])
+@pytest.mark.parametrize("name", ["main.lua", "ui.lua", "stems.lua", "picker.lua", "jobs.lua"])
 def test_scripts_compile(name):
     fn = lua54.LuaRuntime().eval("function(p) return loadfile(p) end")(str(SCRIPTS / name))
     assert callable(fn[0] if isinstance(fn, tuple) else fn), fn
@@ -218,10 +218,71 @@ def test_pending_songs_survive_a_restart(S):
     d, _ = results(tmp, beats, beats[::4])
     song = tmp / "s.mp3"
     song.write_bytes(b"x")
-    jobs = lua.table(lua.table(title="A\tB", artist="", file=str(song), dir=d, songId=3443082400),
+    jobs = lua.table(lua.table(title="A\tB", artist="", file=str(song), dir=d),
+                     lua.table(title="library song", artist="", file=str(song), dir=d, songId=3443082400),
                      lua.table(title="gone", artist="z", file=str(tmp / "deleted.mp3"), dir=d))
     f = str(tmp / "pending.tsv")
     mod.savePending(f, jobs)
     back = mod.loadPending(f)
     assert len(back) == 1
-    assert back[1].title == "A B" and back[1].songId == 3443082400 and back[1].results.best == "drums"
+    assert back[1].title == "A B" and back[1].results.best == "drums"
+
+
+META = """{
+\t"version": 1,
+\t"uniqueId": 4136720354,
+\t"songName": "TITLE",
+\t"seed": 3282292633,
+\t"tempo": 128.99285888671875,
+\t"customTempoSections": [],
+\t"beatOffset": 204,
+\t"startSongOffset": 0,
+\t"analyseResult":
+\t{
+\t\t"tempo": 128.99285888671875,
+\t\t"beatOffset": 204
+\t},
+\t"beatTracks": []
+}"""
+
+
+@pytest.mark.parametrize("title,encoding", [("Plain, 100% [x]", "ascii"), ("Ti\u00ebsto \u65e5\u672c \U0001f3b5", "utf-16-le")])
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_patching_the_songs_file(S, title, encoding, eol):
+    import json
+
+    _, _, _, _ = S
+    lua = lua54.LuaRuntime(encoding=None)
+    mod = lua.execute(f"return dofile([[{SCRIPTS / 'stems.lua'}]])".encode())
+    bom = b"\xff\xfe" if encoding != "ascii" else b""
+
+    def encode(text):
+        return bom + text.replace("\n", eol).encode(encoding)
+
+    text = META.replace("TITLE", title + ' \\"tempo\\": 5,')
+    grid = lua.eval(b"{ tempo=62.7, offset=0, sections={ {start=12.5, tempo=63.1}, {start=30, tempo=64} } }")
+    out = mod[b"patchMeta"](encode(text), grid)
+    data = json.loads(out[len(bom):].decode(encoding))
+    before = json.loads(text)
+    assert data["tempo"] == float(np.float32(62.7)) and data["beatOffset"] == 0
+    assert data["customTempoSections"] == [{"tempo": float(np.float32(63.1)), "startAbsoluteTime": 12.5}, {"tempo": 64, "startAbsoluteTime": 30}]
+    assert {k: v for k, v in data.items() if k not in ("tempo", "beatOffset", "customTempoSections")} == \
+           {k: v for k, v in before.items() if k not in ("tempo", "beatOffset", "customTempoSections")}
+    # Putting the old values back gives the same bytes the game wrote.
+    back = lua.eval(b"{ tempo=128.99285888671875, offset=204, sections={} }")
+    assert mod[b"patchMeta"](out, back) == encode(text)
+
+
+def test_patching_refuses_an_unknown_file(S):
+    mod, lua, _, _ = S
+    grid = lua.table(tempo=100, offset=5)
+    for text in ("", "{}", META.replace("customTempoSections", "other"), META.replace('\n\t"beatOffset": 204,', "")):
+        assert mod.patchMeta(text, grid)[0] is None
+
+
+def test_sections_from_the_games_editor_are_left_alone(S):
+    mod, lua, _, _ = S
+    song = lua.eval("{ tempo=120, offset=100, sections={ {start=10.33, tempo=90}, {start=20.01, tempo=130} } }")
+    row = mod.withSaved(None, song).rows.saved
+    g = mod.grid(row, lua.table(factor=2, sections=True))
+    assert [(s.start, s.tempo) for s in g.sections.values()] == [(10.33, 180), (20.01, 260)] and g.tempo == 240

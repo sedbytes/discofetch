@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -38,41 +39,62 @@ def _low_priority() -> None:
 
 def analyze(args) -> None:
     from . import engine, results
-    from .grid import build_grid
 
     work: Path = args.work
     progress = _progress_writer(work)
     results_file = work / "results.tsv"
-    progress("Reading the audio", 1)
-    mix, rate = engine.load_audio(args.song)
-    duration = len(mix) / rate
+    progress("Loading the models", 1)
     blocks = results.read_blocks(results_file)
-
     wanted = args.combo.split("+") if args.combo else None
     have = [n for n in engine.STEM_ORDER if (work / f"{n}.flac").exists()]
-    if wanted is None or any(n not in have for n in wanted if n != "mix"):
-        have = engine.separate(mix, rate, work, args.engine_dir, args.model, progress)
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+        # Reading the song and loading both models do not depend on each other. Neither does writing the
+        # stems to disk, so the beat search starts on the ones in memory meanwhile.
+        audio = pool.submit(engine.load_audio, args.song)
+        import beat_this.inference      # noqa: F401  (loads torch; not safe to do from two threads at once)
+        beat_model = pool.submit(engine.BeatTracker, args.engine_dir)
+        stems, writes = {}, []
+        if wanted is None or any(n not in have for n in wanted if n != "mix"):
+            separator = pool.submit(engine.load_separator, args.engine_dir, args.model)
+            mix, rate = audio.result()
+            arrays, stem_rate, writes = engine.separate(separator.result(), mix, rate, work, pool, progress)
+            del separator
+            stems = {name: (data, stem_rate) for name, data in arrays.items()}
+            have = list(stems)
+        mix, rate = audio.result()
+        _find_beats(args, progress, (mix, rate), stems, have, wanted, beat_model.result(), blocks, results_file)
+        for w in writes:
+            w.result()      # the stems must be on disk before the mod hears that we are done; raises if one failed
+
+
+def _find_beats(args, progress, song, stems, have, wanted, tracker, blocks, results_file) -> None:
+    from . import engine, results
+    from .grid import build_grid
+
+    mix, rate = song
+    duration = len(mix) / rate
     if wanted:
         missing = [n for n in wanted if n not in have and n != "mix"]
         if missing:
             raise ValueError(f"no such stem: {', '.join(missing)}")
-
     progress("Finding the beat", 82)
-    tracker = engine.BeatTracker(args.engine_dir)
+
+    def load(name):
+        return stems.get(name) or engine.load_audio(args.work / f"{name}.flac")
 
     def track(audio, sample_rate):
         beats, downbeats = tracker(audio, sample_rate)
         return build_grid(beats, downbeats, duration)
 
     if wanted:
-        parts = [engine.load_audio(work / f"{n}.flac") for n in wanted]
+        parts = [load(n) for n in wanted]
         length = min(len(a) for a, _ in parts)
         blocks[args.combo] = results.row_lines(args.combo, track(sum(a[:length] for a, _ in parts), parts[0][1]))
     else:
         blocks = {"mix": results.row_lines("mix", track(mix, rate))}
         for i, name in enumerate(have):
             progress(f"Finding the beat: {name}", 85 + 14 * i // len(have))
-            blocks[name] = results.row_lines(name, track(*engine.load_audio(work / f"{name}.flac")))
+            blocks[name] = results.row_lines(name, track(*load(name)))
     results.write(results_file, duration, args.model, blocks)
     progress("Done", 100)
 

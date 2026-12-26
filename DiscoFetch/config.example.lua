@@ -23,6 +23,11 @@ return {
     -- "auto" uses the NVIDIA graphics card if there is one. "cpu" never does; it is much slower.
     -- stemDevice = "auto",
 
+    -- How many songs can download at the same time, and how many can have their stems analysed at the same
+    -- time. Two analyses only help with plenty of free graphics memory (about 3 GB each on top of the game).
+    -- maxDownloads = 3,
+    -- stemJobs = 1,
+
     -- Where engine\setup.ps1 installed the stem engine, if not %USERPROFILE%\.discofetch.
     -- engineDir = [[D:\Tools\discofetch-engine]],
 

@@ -27,3 +27,4 @@ packages = ["src/discostems"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]     # test this copy, not an installed one

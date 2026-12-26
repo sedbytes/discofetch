@@ -8,17 +8,37 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "DiscoFetch" / "Scripts"
 
 class Panel:
     def __init__(self):
-        self.lua = lua = lua54.LuaRuntime()
+        self.lua = lua = lua54.LuaRuntime(unpack_returned_tuples=True)
         S = lua.execute(f"return dofile([[{SCRIPTS / 'stems.lua'}]])")
+        self.S = S
         P = lua.execute(f"return dofile([[{SCRIPTS / 'picker.lua'}]])")
         self.cfg = lua.table(downloadFormat="flac", stemSync=True, keepStems=False)
         self.calls = []
         self.engine = True
         self.songs = lua.table()
+        self.current = None, "nothing here"
+        self.stems = False      # whether library songs have been analysed
+        self.lib = lua.eval("""{
+            tuneJob = function(S, song, stems)
+                local engine = stems and { duration=200, best='drums', keys={'mix','drums'}, rows={
+                    mix={key='mix',tempo=120,offset=100,fit=.8,coverage=1,halfShift=0}, drums={key='drums',tempo=121,offset=110,fit=1,coverage=1,halfShift=0} } } or nil
+                return { title=song.title, songId=song.songId, song=song, dir='d', results=S.withSaved(engine, song) }
+            end,
+            after = function(job, g)
+                local o = job.song
+                return { songId=o.songId, title=o.title, artist=o.artist, tempo=g.tempo, offset=g.offset, sections=g.sections, auto=o.auto }
+            end }""")
+        self.save_ok = True
+
+        def save(job, grid):
+            self.calls.append(("save", job.title, round(grid.tempo, 2), grid.offset, len(grid.sections)))
+            return (True, "Saved.", self.lib.after(job, grid)) if self.save_ok else (False, "Not saved: disk full", None)
         self.p = P.new(S, self.cfg, lua.table(**{
             "import": lambda job, sync=None: self.calls.append(("import", job.title, sync)),
-            "analyse": lambda job, combo: self.calls.append(("analyse", job.title, combo)),
-            "pickSong": lambda song: self.calls.append(("pickSong", song.title)),
+            "analyse": lambda job, combo=None: self.calls.append(("analyse", job.title, combo)),
+            "tuneJob": lambda song: self.lib.tuneJob(S, song, self.stems),
+            "currentSong": lambda: self.current,
+            "save": save,
             "changed": lambda: None,
             "engineReady": lambda: self.engine,
             "librarySongs": lambda: self.songs,
@@ -73,7 +93,7 @@ def test_two_stems_are_analysed_together_before_importing(panel):
     panel.p.go()
     assert panel.calls == [("analyse", "Song", "drums+bass")] and len(panel.p.ready) == 1
     panel.lua.eval("function(j) j.results.keys[#j.results.keys+1]='drums+bass'; j.results.rows['drums+bass']={key='drums+bass',tempo=122,offset=5,fit=1,coverage=1,halfShift=0} end")(job)
-    panel.p.combined(job, "drums+bass")
+    panel.p.analysed(job, "drums+bass")
     assert panel.on() == ["row:drums+bass"]
     panel.p.click("row:bass")           # back to single stems
     assert panel.on() == ["row:bass"]
@@ -155,23 +175,122 @@ def test_next_song_starts_fresh(panel):
 
 
 def test_library(panel):
-    panel.songs = panel.lua.eval("{ {title='Sweet Dreams', artist='Eurythmics', tempo=125.4}, {title='Lean On', artist='Major Lazer', tempo=98} }")
+    panel.songs = panel.lua.eval("{ {title='Sweet Dreams', artist='Eurythmics', tempo=125.4, offset=1}, {title='Lean On', artist='Major Lazer', tempo=98, offset=2} }")
     panel.p.click("library")
     assert len(panel.view()["slots"]) == 2
     assert panel.p.setFilter("LAZER") and not panel.p.setFilter("LAZER")
     v = panel.view()
     assert [c.text for c in v["slots"].values()] == ["Lean On   98.00 BPM"]
     panel.p.click("song:1")
-    assert panel.calls == [("pickSong", "Lean On")] and not panel.p.library
+    assert not panel.p.library and "Tune 'Lean On'" in panel.view()["title"] and panel.on() == ["row:saved"]
 
 
-def test_resync_has_no_game_row(panel):
-    panel.p.add(panel.job(songId=5))
+def song(panel, **extra):
+    t = panel.lua.table(songId=7, title="Lean On", artist="Major Lazer", tempo=98.0, offset=40, sections=panel.lua.table(),
+                        auto=panel.lua.table(tempo=196.0, offset=41))
+    for k, v in extra.items():
+        t[k] = v
+    return t
+
+
+def test_opens_with_the_current_song_and_saves_at_once(panel):
+    panel.current = song(panel), None
+    panel.p.opened()
     v = panel.view()
-    assert "row:game" not in v["slots"] and v["actions"]["go"].text == "Save new sync"
+    assert "Lean On" in v["title"] and list(v["slots"]) == ["row:saved", "row:auto"]
+    assert v["actions"]["go"].off and v["summary"].startswith("Saved: 98.00 BPM") and v["options"]["current"].on
+    panel.p.go()                        # nothing changed, nothing to save
+    assert panel.calls == []
+    panel.p.click("faster")
+    assert not panel.view()["actions"]["go"].off
+    panel.p.go()
+    assert panel.calls == [("save", "Lean On", 196.0, 40, 0)]
+    v = panel.view()
+    assert "196.00 BPM" in v["slots"]["row:saved"].text and v["tweaks"]["factor"].text == "BPM x1" and v["summary"] == "Saved."
+    panel.p.click("undo")
+    assert panel.calls[-1] == ("save", "Lean On", 98.0, 40, 0) and "undo" not in panel.view()["actions"]
+
+
+def test_failed_save_keeps_the_choice(panel):
+    panel.current, panel.save_ok = (song(panel), None), False
+    panel.p.opened()
+    panel.p.click("faster")
+    panel.p.go()
+    v = panel.view()
+    assert "disk full" in v["summary"] and v["tweaks"]["factor"].text == "BPM x2" and "undo" not in v["actions"]
+
+
+def test_tuning_finds_stems_on_demand(panel):
+    panel.current = song(panel), None
+    panel.p.opened()
+    panel.p.click("stems")
+    assert panel.calls == [("analyse", "Lean On", None)]
+    job = panel.p.tuning
+    job.working = True
+    panel.p.click("stems")
+    assert len(panel.calls) == 1 and panel.view()["actions"]["stems"].off
+    panel.stems, job.working = True, None
+    job.results = panel.lib.tuneJob(panel.S, job.song, True).results
+    panel.p.analysed(job, None)
+    v = panel.view()
+    assert "row:drums" in v["slots"] and "stems" not in v["actions"] and panel.on() == ["row:saved"]
+    panel.p.click("row:drums")
+    assert panel.on() == ["row:drums"]
+    panel.p.click("go")
+    assert panel.calls[-1] == ("save", "Lean On", 121.0, 110, 0)
+
+
+def test_saved_sections_stay_on(panel):
+    panel.current = song(panel, sections=panel.lua.eval("{ {start=30.0, tempo=99.0} }")), None
+    panel.p.opened()
+    v = panel.view()
+    assert v["tweaks"]["sections"].on and v["actions"]["go"].off and "1 tempo changes" in v["summary"]
+    panel.p.click("faster")
+    panel.p.go()
+    assert panel.calls == [("save", "Lean On", 196.0, 40, 1)]
+    panel.p.click("row:auto")
+    assert "sections" not in panel.view()["tweaks"]
+    panel.p.click("row:saved")
+    assert panel.view()["tweaks"]["sections"].on
+
+
+def test_waiting_song_comes_first_but_current_is_one_click_away(panel):
+    panel.p.add(panel.job("New one"))
+    panel.current = song(panel), None
+    panel.p.opened()
+    assert "Sync 'New one'" in panel.view()["title"]
+    panel.p.click("current")
+    assert "Tune 'Lean On'" in panel.view()["title"]
+    panel.p.click("discard")            # must not touch the waiting song
+    panel.p.click("current")
+    assert "Sync 'New one'" in panel.view()["title"] and len(panel.p.ready) == 1
+
+
+def test_no_current_song_says_why(panel):
+    panel.p.opened()
+    panel.p.click("current")
+    v = panel.view()
+    assert v["summary"] == "nothing here" and v["title"] is None
+
+
+def test_follows_the_song_picked_in_the_game(panel):
+    assert not panel.p.follow(song(panel))
+    panel.current = song(panel), None
+    panel.p.opened()
+    assert not panel.p.follow(song(panel))
+    assert panel.p.follow(song(panel, songId=8, title="Other")) and "Other" in panel.view()["title"]
+
+
+def test_shortcut_doubles_until_the_limit(panel):
+    ok, message = panel.p.nudge(song(panel), 2)
+    assert ok and panel.calls == [("save", "Lean On", 196.0, 40, 0)]
+    ok, message = panel.p.nudge(song(panel, tempo=196.0), 2)
+    assert not ok and "196.00" in message and "320" in message and len(panel.calls) == 1
+    ok, _ = panel.p.nudge(song(panel, sections=panel.lua.eval("{ {start=30.0, tempo=99.0} }")), 2)
+    assert panel.calls[-1] == ("save", "Lean On", 196.0, 40, 1)
 
 
 def test_without_the_engine_stem_options_are_off(panel):
     panel.engine = False
     v = panel.view()["options"]
-    assert v["stemSync"].off and v["library"].off and not v["format:mp3"].off
+    assert v["stemSync"].off and not v["library"].off and not v["format:mp3"].off

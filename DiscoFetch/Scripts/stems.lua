@@ -4,7 +4,8 @@
 local S = {}
 
 S.ORDER = { "mix", "drums", "bass", "vocals", "guitar", "piano", "other" }
-S.LABEL = { mix = "Full mix", drums = "Drums", bass = "Bass", vocals = "Vocals", guitar = "Guitar", piano = "Piano", other = "Other" }
+S.LABEL = { mix = "Full mix", drums = "Drums", bass = "Bass", vocals = "Vocals", guitar = "Guitar", piano = "Piano", other = "Other",
+            saved = "As it is now", auto = "Game's own analysis" }
 S.MIN_BPM, S.MAX_BPM = 50, 320     -- the game silently clamps tempos to this range
 S.MAX_GAME_RATE = 48000            -- the game's beat analysis never finishes on 96 kHz files
 
@@ -146,10 +147,12 @@ function S.grid(row, opt)
     -- Each section must start exactly on a beat of the section before it, as the engine makes them. Two things
     -- can put the grid half a beat away from a section's start: "shift", and x1/4, where a section may start
     -- between two of the beats that remain. Such a section starts half a beat later instead.
+    -- (x1 and up without "shift" needs neither, and leaves sections made in the game's editor alone.)
     local late = opt.shift and 0.5 or 0
+    local fix = factor < 1 or late ~= 0
     local original, before = { table.unpack(marks) }, { table.unpack(tempos) }
     marks[1] = marks[1] + late * 60 / tempos[1]
-    for i = 2, #marks do
+    for i = 2, fix and #marks or 1 do
         local halves = math.floor((original[i] - original[i - 1]) * before[i - 1] / 30 + 0.5)     -- length in half beats
         local nextLate = (late - halves / 2) % 1
         if late ~= 0 or nextLate ~= 0 then
@@ -165,6 +168,58 @@ function S.grid(row, opt)
     for i = 2, #marks do sections[i - 1] = { start = marks[i], tempo = tempos[i] } end
     return { tempo = tempos[1], offset = offset, sections = sections,
              label = S.label(row.key) .. (factor ~= 1 and " " .. S.times(factor) or "") }
+end
+
+-- Rows for a song that is already in the library: its saved timing, the game's analysis, then the stems
+-- (engine is nil when they have not been analysed yet).
+function S.withSaved(engine, song)
+    local r = { best = "saved", keys = { "saved" }, rows = {}, duration = engine and engine.duration, stems = engine ~= nil }
+    local var = song.sections and #song.sections > 0 and { tempo = song.tempo, offset = song.offset, halfShift = 0, sections = song.sections } or nil
+    r.rows.saved = { key = "saved", tempo = song.tempo, offset = song.offset, halfShift = 0, var = var }
+    if song.auto then
+        r.keys[2] = "auto"
+        r.rows.auto = { key = "auto", tempo = song.auto.tempo, offset = song.auto.offset, halfShift = 0 }
+    end
+    for _, k in ipairs(engine and engine.keys or {}) do r.keys[#r.keys + 1] = k; r.rows[k] = engine.rows[k] end
+    return r
+end
+
+-- The game stores numbers as 32-bit floats and writes them out in full.
+local function number(x) return string.format("%.17g", (string.unpack("<f", string.pack("<f", x)))) end
+
+-- Put a new grid into the text of a song's Meta.json. Nothing else in the file changes, so the audio does not
+-- have to be encoded again. Returns nil and a reason if the file does not look exactly as expected.
+function S.patchMeta(text, sync)
+    -- The game writes UTF-16 when a title or artist is not plain ASCII.
+    local wide = text:sub(1, 2) == "\xFF\xFE"
+    if wide then
+        if #text % 2 ~= 0 then return nil, "the file is damaged" end
+        local out = {}
+        for i = 3, #text, 2 do out[#out + 1] = utf8.char((string.unpack("<I2", text, i))) end   -- surrogates stay as pairs
+        text = table.concat(out)
+    end
+    local eol = text:find("\r\n", 1, true) and "\r\n" or "\n"
+    local sections = {}
+    for i, s in ipairs(sync.sections or {}) do
+        sections[i] = table.concat({ "\t\t{", '\t\t\t"tempo": ' .. number(s.tempo) .. ",", '\t\t\t"startAbsoluteTime": ' .. number(s.start), "\t\t}" }, eol)
+    end
+    local list = #sections == 0 and "[]" or "[" .. eol .. table.concat(sections, "," .. eol) .. eol .. "\t]"
+    -- A line break and one tab: the song's own values, not the ones inside "analyseResult" or a title.
+    for _, field in ipairs({
+        { '(\n\t"tempo": )[%d%.eE+-]+(,)', number(sync.tempo) },
+        { '(\n\t"beatOffset": )%-?%d+(,)', string.format("%d", sync.offset) },
+        { '(\n\t"customTempoSections": )%b[](,)', list },
+    }) do
+        local n
+        text, n = text:gsub(field[1], function(a, b) return a .. field[2] .. b end)
+        if n ~= 1 then return nil, "the song's file is not in the expected format" end
+    end
+    if wide then
+        local out = { "\xFF\xFE" }
+        for _, c in utf8.codes(text, true) do out[#out + 1] = string.pack("<I2", c) end
+        text = table.concat(out)
+    end
+    return text
 end
 
 -- Delete the separated audio but keep the small results file, so another stem can be chosen later at once.
@@ -192,7 +247,8 @@ function S.loadPending(path)
         for field in (line .. "\t"):gmatch("([^\t]*)\t") do i = i + 1; if FIELDS[i] then job[FIELDS[i]] = field end end
         job.songId = tonumber(job.songId)
         job.results = job.dir and S.results(job.dir)
-        if job.results and job.file and exists(job.file) then jobs[#jobs + 1] = job end
+        -- A song number means an older version was re-syncing a library song; that no longer waits here.
+        if not job.songId and job.results and job.file and exists(job.file) then jobs[#jobs + 1] = job end
     end
     return jobs
 end

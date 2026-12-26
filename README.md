@@ -29,7 +29,7 @@ you imported by hand.
 2. **Imports it with the game's own code:** decode, beat analysis (BPM, beat offset, fit quality),
    then save. The title and artist come from the video or file metadata.
 3. **Shows progress:** a small banner in the top-right corner shows each step (Downloading, Decoding,
-   Finding the beat, Saving, Encoding audio, Imported). Requests queue up, so you can enter several in a row.
+   Finding the beat, Saving, Encoding audio, Imported). You can enter several songs in a row.
 
 Typical time per song is 25–40 s: about 5 s to download, 4 s to decode, 10–20 s for beat analysis,
 and a few seconds to encode.
@@ -60,8 +60,28 @@ When a song has been analysed, it waits in the panel until you choose:
 Press **Enter** with an empty text box, or click **Import**, to continue. Songs that are waiting are still there
 after you restart the game.
 
-**My songs** lists the songs you've already imported. Type to filter, click one, and pick a new sync for it. The
-original audio file must still be in place, and the song must not be playing.
+### Tune a song at any time
+
+Highlight one of your songs in the game's song list, or start playing it, and press **Ctrl+F10**. The panel opens
+with that song, ready to tune, and follows when you click another one in the list. **My songs** lists all your
+imported songs; type to filter. If a new song is waiting for its stem, the panel shows that first; click
+**This song** to switch.
+
+- **[ - ] / [ + ]**, **Shift half a beat** and **Tempo sections** work right away, starting from how the song is now.
+- **Find stems** adds the stem rows. It runs in the background, so you can close the panel and play.
+- **Save** (or Enter) takes effect immediately, because only the timing is rewritten and not the audio. **Undo** puts
+  the previous timing back. The song's file as it was before the first change is kept in `DiscoFetch\originals`.
+
+**Ctrl+=** doubles and **Ctrl+-** halves the beat of the current song without opening the panel, even in the middle
+of a song. The music keeps its speed. The beats change at once, but the game only updates its internal BPM number,
+which it uses for things like animation speed, when the song starts again.
+
+This works for songs you imported, not for the game's own songs.
+
+### Several songs at once
+
+Downloads (up to 3), one stem analysis and one import run at the same time, so you can enter several songs in a
+row. The banner shows a line for each. `maxDownloads` and `stemJobs` in `config.lua` change the limits.
 
 **Keep stems** saves the separated audio in `DiscoFetch\stems` (roughly 40 MB per song). When it's off, the audio is
 deleted after importing and made again if you need it. The BPM results are always kept, so choosing a different
@@ -130,6 +150,7 @@ To uninstall, delete the `DiscoFetch` folder. To remove UE4SS entirely, delete `
 | Key | Action |
 | --- | --- |
 | Ctrl+F10 | open or close the panel |
+| Ctrl+= / Ctrl+- | double / halve the beat of the current song |
 | Enter | fetch what's in the text box; if it's empty, import the waiting song |
 | Esc | close the panel |
 

@@ -4,6 +4,8 @@
 --
 -- Use:  Ctrl+F10 opens the in-game panel. Type a song name, paste a YouTube link or a local file path,
 --       press Enter. Esc closes the panel. Lines appended to DiscoFetch\request.txt work too.
+--       On the song list or during a song, the panel opens with that song, ready to tune.
+--       Ctrl+= and Ctrl+- double and halve its beat without the panel.
 -- Settings: copy config.example.lua to config.lua next to the Scripts folder and edit it.
 
 local CFG = {
@@ -17,6 +19,8 @@ local CFG = {
     stemDevice         = "auto",    -- "auto" uses the GPU when there is one; "cpu" never does
     engineDir          = nil,       -- where engine\setup.ps1 installed the stem engine; nil = %USERPROFILE%\.discofetch
     stemTimeoutSec     = 3600,
+    maxDownloads       = 3,         -- downloads running at the same time
+    stemJobs           = 1,         -- stem analyses at the same time; each needs about 3 GB of graphics memory
     debug              = false,     -- enable !debug, !uistate, !click, !shot, !cmd and !delete in request.txt
     downloadTimeoutSec = 300,
     decodeTimeoutSec   = 90,
@@ -59,6 +63,7 @@ end
 
 local Stems = dofile(ROOT .. "\\Scripts\\stems.lua")
 local Picker = dofile(ROOT .. "\\Scripts\\picker.lua")
+local Jobs = dofile(ROOT .. "\\Scripts\\jobs.lua")
 local UI = dofile(ROOT .. "\\Scripts\\ui.lua")
 UI.stateFile = ROOT .. "\\ui_widgets.txt"
 
@@ -75,6 +80,7 @@ end
 local function log(fmt, ...)
     local msg = detail(fmt, ...)
     UI.push(os.date("%H:%M  ") .. (msg:gsub(" %->.*$", "")))
+    return msg
 end
 
 -- Run a batch file in a minimized window that closes when it finishes.
@@ -86,6 +92,7 @@ Stems.init(CFG, ROOT, runBatch)
 local function baseName(path) return path:match("([^\\/]+)$") or path end
 
 local function readFile(p) local f = io.open(p, "rb"); if not f then return nil end local s = f:read("a"); f:close(); return s end
+local function writeFile(p, data) local f = io.open(p, "wb"); if not f then return false end f:write(data); f:close(); return true end
 local function trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 local function str(x) if type(x) == "string" then return x end local ok, v = pcall(function() return x:ToString() end); return ok and v or "" end
 
@@ -111,9 +118,12 @@ end
 -- BindUFunction, which crashes on UE 5.8. We poll object state instead of using callbacks.
 local function pathName(o) local f = o:GetFullName(); return f:match("^%S+%s+(.+)$") or f end
 
-local busy = false
-local queue = {}
-local tasks = {}      -- functions to run before the next queued song: imports and re-syncs you confirmed
+-- Downloads, stem analyses and game imports each run in their own lane, at the same time. The game can only
+-- import one song at a time, because the only way to find its new song object is by the order they appear.
+local jobs = Jobs.new({ download = math.max(1, CFG.maxDownloads), engine = math.max(1, CFG.stemJobs), game = 1 })
+UI.getStage = function() return jobs.text(4) end
+local asked = {}      -- what was typed -> true while it is being worked on
+local analysing = {}  -- work folder -> true while the stem engine is busy with it
 local picker          -- the panel's stem picker (created below)
 local refreshing, refreshTicks, refreshRuns = false, 0, 0
 
@@ -121,29 +131,26 @@ local refreshing, refreshTicks, refreshRuns = false, 0, 0
 local newSongs = {}
 NotifyOnNewObject("/Script/Pagoda.PagodaSong", function(obj)
     table.insert(newSongs, obj)
-    if busy then detail("game created song object %s", obj:GetFullName()) end
+    if jobs.count("game") > 0 then detail("game created song object %s", obj:GetFullName()) end
 end)
 
-local current = nil   -- query being processed
-local jobStarted = 0
-
-local function finish(msg, ...)
-    if msg then log(msg, ...) end
-    local text = msg and string.format(msg, ...) or "error"
-    local good, rest = text:match("^(%u[%u%-]+) (.*)$")
-    if good == "IMPORTED" or good == "RE-SYNCED" or good == "ANALYSED" then
-        UI.setStage((good:sub(1, 1) .. good:sub(2):lower() .. " " .. rest):gsub(" %->.*$", ""), 12)
-    else
-        UI.setStage("Failed: " .. text, 12)
-    end
-    busy, current = false, nil
+-- The job is over: say how it went and free its lane. Messages starting with a word in CAPITALS are good news.
+local function finish(job, fmt, ...)
+    local text = log("%s", string.format(fmt, ...))
+    local good, rest = text:match("^(%u%u+) (.*)$")
+    jobs.stage(job, good and (good:sub(1, 1) .. good:sub(2):lower() .. " " .. rest):gsub(" %->.*$", "") or "Failed: " .. text, 12)
+    jobs.release(job)
+    if job.query then asked[job.query] = nil end
 end
 
--- Run fn on the game thread, then cb() (also on the game thread). Errors end the job.
-local function onGame(fn, cb)
+-- Run fn on the game thread, then cb() (also on the game thread). An error ends the job, if there is one.
+local function onGame(job, fn, cb)
     ExecuteInGameThread(function()
         local ok, err = pcall(fn)
-        if not ok then log("error: %s", tostring(err)); return finish() end
+        if not ok then
+            if job then return finish(job, "error: %s", tostring(err)) end
+            return log("error: %s", tostring(err))
+        end
         if cb then cb() end
     end)
 end
@@ -192,8 +199,6 @@ local function applySync(song, sync)
     local sections = {}
     for i, s in ipairs(sync.sections or {}) do sections[i] = { Tempo = s.tempo, StartAbsoluteTime = s.start } end
     song.SongCrafterData.CustomTempoSections = sections
-    log("synced to %s: %.2f BPM, beat offset %d ms%s", sync.label, sync.tempo, sync.offset,
-        #sections > 0 and string.format(", %d tempo sections", #sections) or "")
 end
 
 -- Stage 3: the game's own pipeline: decode -> BeatThis analysis -> save -> rename.
@@ -205,20 +210,20 @@ local function importIntoGame(job)
     local function retryLost()
         job.attempts = (job.attempts or 1) + 1
         if job.attempts > 3 then
-            finish("the game kept dropping '%s' mid-import - try again (from a menu if you were changing levels)", job.title)
+            finish(job, "the game kept dropping '%s' mid-import - try again (from a menu if you were changing levels)", job.title)
             return
         end
         log("the game dropped the song mid-import - retrying in 5s (attempt %d/3)", job.attempts)
-        UI.setStage("Retrying '" .. job.title .. "'")
+        jobs.stage(job, "Retrying '" .. job.title .. "'")
         ExecuteWithDelay(5000, function() importIntoGame(job) end)
     end
-    onGame(function()
+    onGame(job, function()
         local cat = catalog()
         if not cat then error("song catalog subsystem not found", 0) end
         before = #newSongs
         log("decoding '%s'", job.title)
         detail("decoding %s", job.file)
-        UI.setStage("Decoding '" .. job.title .. "'")
+        jobs.stage(job, "Decoding '" .. job.title .. "'")
         cat:LoadNewSongRawDataForImport(job.file, nil)
     end, function()
         waitGame("decode", CFG.decodeTimeoutSec, function()
@@ -237,10 +242,10 @@ local function importIntoGame(job)
         end, function(ok, s)
             if not ok then
                 if job.lost then return retryLost() end
-                return finish("game never finished decoding %s", job.file)
+                return finish(job, "game never finished decoding %s", job.file)
             end
             song = s
-            onGame(function()
+            onGame(job, function()
                 detail("decoded -> %s", pathName(song))
                 log("decoded, finding the beat (BeatThis)...")
                 local okN, eN = pcall(function() song:SetName(FText(job.title)) end)
@@ -249,7 +254,7 @@ local function importIntoGame(job)
                     local okA, eA = pcall(function() song:SetPerformedBy({ FText(job.artist) }) end)
                     if not okA then log("SetPerformedBy failed: %s", tostring(eA)) end
                 end
-                UI.setStage("Finding the beat: '" .. job.title .. "'")
+                jobs.stage(job, "Finding the beat: '" .. job.title .. "'")
                 catalog():AnalyseSong(song, nil)
             end, function()
                 waitGame("analyse", CFG.analyseTimeoutSec, function()
@@ -257,7 +262,7 @@ local function importIntoGame(job)
                     return song.AnalyseResult.bAnalyseSuccessful
                 end, function(analysed)
                     if job.lost then return retryLost() end
-                    onGame(function()
+                    onGame(job, function()
                         if not song:IsValid() then error("song object was garbage collected", 0) end
                         if analysed then
                             local r = song.AnalyseResult
@@ -266,8 +271,12 @@ local function importIntoGame(job)
                         else
                             log("analysis did not report success; saving with game defaults (fix tempo in the song editor)")
                         end
-                        if job.sync then applySync(song, job.sync) end
-                        UI.setStage("Saving '" .. job.title .. "'")
+                        if job.sync then
+                            applySync(song, job.sync)
+                            log("synced to %s: %.2f BPM, beat offset %d ms%s", job.sync.label, job.sync.tempo, job.sync.offset,
+                                #job.sync.sections > 0 and string.format(", %d tempo sections", #job.sync.sections) or "")
+                        end
+                        jobs.stage(job, "Saving '" .. job.title .. "'")
                         catalog():TryAddAndSaveImportedSong(song, nil)
                     end, function()
                         waitGame("save", CFG.saveTimeoutSec, function()
@@ -275,22 +284,22 @@ local function importIntoGame(job)
                             return catalog():IsSongSavedOnDisk(song)
                         end, function(saved)
                             if job.lost then return retryLost() end
-                            if not saved then return finish("save not confirmed for '%s' (check the song list)", job.title) end
+                            if not saved then return finish(job, "save not confirmed for '%s' (check the song list)", job.title) end
                             local oggPath, dir
-                            onGame(function()
+                            onGame(job, function()
                                 oggPath = str(catalog():GetImportedSongOggPath(song))
                                 dir = str(catalog():GetImportedSongDirectoryPath(song))
-                                UI.setStage("Encoding audio: '" .. job.title .. "'")
+                                jobs.stage(job, "Encoding audio: '" .. job.title .. "'")
                             end, function()
                                 waitForEncode(oggPath, function(size)
-                                    onGame(function()
+                                    onGame(job, function()
                                         pcall(function() catalog():UnloadSongRawDataAfterImport(song) end)
                                         if job.cleanup and not (CFG.keepJobFiles or CFG.keepDownloads) then
                                             for _, p in ipairs(job.cleanup) do os.remove(p) end
                                         end
                                         if job.dir and not CFG.keepStems then Stems.deleteStems(job.dir) end
                                         local tempo = job.sync and job.sync.tempo or song.AnalyseResult.bAnalyseSuccessful and song.AnalyseResult.Tempo
-                                        finish("IMPORTED '%s'%s%s in %ds (%.1f MB ogg) -> %s", job.title,
+                                        finish(job, "IMPORTED '%s'%s%s in %ds (%.1f MB ogg) -> %s", job.title,
                                             tempo and string.format(" (%.0f BPM)", tempo) or "",
                                             job.artist ~= "" and (" by " .. job.artist) or "",
                                             os.time() - job.started, math.max(size, 0) / 1048576, dir)
@@ -305,8 +314,6 @@ local function importIntoGame(job)
     end)
 end
 
-local function deferTask(fn) table.insert(tasks, fn) end
-
 -- Run the stem engine for a job, then call onDone(results) or onDone(nil, reason).
 local function runEngine(job, combo, onDone)
     if not Stems.start(job.dir, job.file, combo) then return onDone(nil, "cannot write to " .. job.dir) end
@@ -314,7 +321,7 @@ local function runEngine(job, combo, onDone)
     LoopAsync(500, function()
         local state, a, b = Stems.poll(job.dir)
         if state == "running" then
-            UI.setStage(string.format("%s: '%s' %d%%", b, job.title, a))
+            jobs.stage(job, string.format("%s: '%s' %d%%", b, job.title, a))
             if os.time() < deadline then return false end
             onDone(nil, string.format("timed out after %ds", CFG.stemTimeoutSec))
         elseif state == "failed" then onDone(nil, a)
@@ -327,44 +334,63 @@ local function runEngine(job, combo, onDone)
 end
 
 local function offerPick(job)
-    busy, current = false, nil
+    jobs.release(job)
+    if job.query then asked[job.query] = nil end
     picker.add(job)
     log("ready: pick what to sync '%s' to", job.title)
-    UI.setStage("Pick a stem for '" .. job.title .. "' (Ctrl+F10)", 30)
+    jobs.stage(job, "Pick a stem for '" .. job.title .. "' (Ctrl+F10)", 30)
+end
+
+local function importJob(job)
+    jobs.stage(job, "Waiting to import '" .. job.title .. "'")
+    jobs.run("game", job, importIntoGame)
 end
 
 -- Between "the audio file is here" and "import it": find each stem's beat and let the user choose.
 -- Without the engine, or if it fails, the song is imported with the game's own analysis as before.
 local function stemsThenImport(job)
-    if not CFG.stemSync then return importIntoGame(job) end
+    if not CFG.stemSync then return importJob(job) end
     if not Stems.available() then
         log("stem engine not installed (see README); importing without stem sync")
-        return importIntoGame(job)
+        return importJob(job)
     end
     job.dir = Stems.workDir(job.file)
-    if not job.dir then return finish("cannot read %s", job.file) end
+    if not job.dir then return finish(job, "cannot read %s", job.file) end
     job.results = Stems.cached(job.dir)
     if job.results then return offerPick(job) end
-    log("separating stems of '%s'", job.title)
-    local t0 = os.time()
-    runEngine(job, nil, function(results, why)
-        if not results then
-            log("stem sync failed: %s", why)
-            log("importing '%s' without it", job.title)
-            return importIntoGame(job)
-        end
-        job.results = results
-        detail("stems of '%s' analysed in %ds -> %s", job.title, os.time() - t0, job.dir)
-        offerPick(job)
+    jobs.stage(job, "Waiting to analyse '" .. job.title .. "'")
+    jobs.run("engine", job, function()
+        job.results = Stems.cached(job.dir)         -- another job may have analysed the same file meanwhile
+        if job.results then return offerPick(job) end
+        log("separating stems of '%s'", job.title)
+        local t0 = os.time()
+        analysing[job.dir] = true
+        runEngine(job, nil, function(results, why)
+            analysing[job.dir] = nil
+            if not results then
+                log("stem sync failed: %s", why)
+                log("importing '%s' without it", job.title)
+                return importJob(job)
+            end
+            job.results = results
+            detail("stems of '%s' analysed in %ds -> %s", job.title, os.time() - t0, job.dir)
+            offerPick(job)
+        end)
     end)
 end
 
+local lastId = 0
+local function newId()      -- unique even when several downloads start in the same second
+    lastId = (lastId + 1) % 1000
+    return os.date("%Y%m%d%H%M%S") .. string.format("%03d", lastId)
+end
+
 -- Stage 2: download with yt-dlp in a detached process; it writes a .done file when the audio is ready.
-local function startJob(query)
-    busy, current = true, query
-    jobStarted = os.time()
-    UI.setStage("Downloading: " .. query)
-    local id = os.date("%Y%m%d%H%M%S") .. tostring(math.random(100, 999))
+local function startJob(job)
+    local query = job.query
+    job.started = os.time()
+    jobs.stage(job, "Downloading: " .. query)
+    local id = newId()
     local done, logf, bat = JOB_DIR .. "\\" .. id .. ".done", JOB_DIR .. "\\" .. id .. ".log", JOB_DIR .. "\\" .. id .. ".bat"
     local failf = JOB_DIR .. "\\" .. id .. ".fail"
     query = query:gsub('"', "")
@@ -384,7 +410,7 @@ local function startJob(query)
         q(bat_(t)),
     }, " ") end
     local f = io.open(bat, "wb")
-    if not f then return finish("cannot write %s", bat) end
+    if not f then return finish(job, "cannot write %s", bat) end
     -- one automatic retry (YouTube intermittently answers 403; a search may find nothing), then a .fail marker
     f:write("@echo off\r\nchcp 65001 >nul\r\n" ..
         cmd(target) .. " > " .. q(logf) .. " 2>&1\r\n" ..
@@ -409,13 +435,13 @@ local function startJob(query)
         end
         return false
     end, function(ok)
-        if not ok then return finish("download failed (details in jobs\\%s)", baseName(logf)) end
+        if not ok then return finish(job, "download failed (details in jobs\\%s)", baseName(logf)) end
         local title, artist, file = (readFile(done):match("([^\r\n]+)")):match("^(.-)\t(.-)\t(.+)$")
         log("downloaded '%s' by '%s'", title, artist)
-        UI.setStage("Downloaded '" .. trim(title) .. "'")
-        stemsThenImport({ title = trim(title), artist = trim(artist), file = trim(file), started = jobStarted,
-                         cleanup = { bat, logf, done } })   -- keep the audio: the game plays from its imported ogg but
-                         -- refuses the song if the original file it recorded is gone
+        job.title, job.artist, job.file = trim(title), trim(artist), trim(file)
+        -- Not the audio: the game plays its own ogg, but refuses the song if the original file it recorded is gone.
+        job.cleanup = { bat, logf, done }
+        stemsThenImport(job)
     end)
 end
 
@@ -429,26 +455,24 @@ local function localAudioPath(q)
     return nil
 end
 
-local function startLocal(query)
-    local path, ext = localAudioPath(query)
-    busy, current = true, query
-    jobStarted = os.time()
-    local title = path:match("([^\\/]+)%.%w+$") or path
-    local job = { title = title, artist = "", file = path, started = jobStarted, cleanup = {} }
+local function startLocal(job)
+    local path, ext = localAudioPath(job.query)
+    job.title, job.artist, job.file = path:match("([^\\/]+)%.%w+$") or path, "", path
+    job.started, job.cleanup = os.time(), {}
     -- Lua's io and the game both use the ANSI code page, so neither can open non-ASCII paths.
     local ascii = not path:find("[\128-\255]")
-    if ascii and not fileExists(path) then return finish("file not found: %s", path) end
+    if ascii and not fileExists(path) then return finish(job, "file not found: %s", path) end
     local rate = ascii and Stems.sampleRate(path)
     if ascii and not (rate and rate > Stems.MAX_GAME_RATE) then
         log("importing local file '%s'", baseName(path))
         return stemsThenImport(job)
     end
-    local id = os.date("%Y%m%d%H%M%S") .. tostring(math.random(100, 999))
+    local id = newId()
     -- Make a copy the game can use: ASCII name, and at most 48 kHz because its beat analysis hangs above that.
     local function copy(command, dst, label, onDone)
         local bat, ok = JOB_DIR .. "\\" .. id .. ".bat", JOB_DIR .. "\\" .. id .. ".ok"
         local f = io.open(bat, "wb")
-        if not f then return finish("cannot write %s", bat) end
+        if not f then return finish(job, "cannot write %s", bat) end
         f:write("@echo off\r\nchcp 65001 >nul\r\n" .. command .. " >nul 2>&1\r\n" ..
             "if errorlevel 1 (echo fail> \"" .. ok .. "\") else (echo ok> \"" .. ok .. "\")\r\n")
         f:close()
@@ -457,7 +481,7 @@ local function startLocal(query)
         waitFor(label, 500, 180, function() return (readFile(ok) or ""):find("%a") ~= nil end, function(done)
             local good = done and readFile(ok):find("ok") and fileExists(dst)
             os.remove(bat); os.remove(ok)
-            if not good then return finish("%s failed: %s", label, path) end
+            if not good then return finish(job, "%s failed: %s", label, path) end
             job.file = dst      -- keep the copy: the game records it as the source file
             onDone()
         end)
@@ -478,82 +502,99 @@ local function startLocal(query)
     copy('copy /y "' .. esc(path) .. '" "' .. dst .. '"', dst, "copying", function() limitRate(dst, Stems.sampleRate(dst)) end)
 end
 
--- Your imported songs, for the panel's "My songs" list. Game thread only.
+-- What the panel needs to know about one imported song. Game thread only.
+local function describe(s)
+    local artist, sections, a = "", {}, s.AnalyseResult
+    pcall(function() artist = str(s.PerformedBy[1]) end)
+    s.SongCrafterData.CustomTempoSections:ForEach(function(i, e)
+        local x = e:get()
+        sections[i] = { tempo = x.Tempo, start = x.StartAbsoluteTime }
+    end)
+    return { songId = s.ImportedSongUniqueId, title = str(s.SongName), artist = artist,
+             file = (str(s.OriginalAudioFilePath):gsub("/", "\\")), tempo = s.SongCrafterData.Tempo,
+             offset = s.SongCrafterData.BeatOffset, sections = sections,
+             auto = a.bAnalyseSuccessful and { tempo = a.Tempo, offset = a.BeatOffset } or nil }
+end
+
 local function librarySongs()
     local out = {}
     catalog().SongAssets:ForEach(function(_, e)
         local s = e:get()
-        if s:IsValid() and s.bImportedSong then
-            local artist = ""
-            pcall(function() artist = str(s.PerformedBy[1]) end)
-            out[#out + 1] = { songId = s.ImportedSongUniqueId, title = str(s.SongName), artist = artist,
-                              file = str(s.OriginalAudioFilePath):gsub("/", "\\"), tempo = s.SongCrafterData.Tempo }
-        end
+        if s:IsValid() and s.bImportedSong then out[#out + 1] = describe(s) end
     end)
     table.sort(out, function(a, b) return a.title:lower() < b.title:lower() end)
     return out
 end
 
--- Give a song that is already in the library a new grid. The game rewrites the whole song when it saves,
--- so its files are copied first and put back if anything goes wrong.
--- (Never use RenameImportedSong to save: without the raw audio loaded it deletes the song.)
-local function resyncInGame(job, sync)
-    busy, current = true, job.title
-    local song, meta, ogg
-    local function backup(name) return job.dir .. "\\before_" .. name end
-    local function writeFile(p, data) local f = io.open(p, "wb"); if not f then return false end f:write(data); f:close(); return true end
-    local function saved()
-        local text = (readFile(meta) or ""):gsub("%z", "")      -- UTF-16 when the title is not ASCII
-        local tempo, offset = text:match('"tempo":%s*([%d%.]+)'), text:match('"beatOffset":%s*(%-?%d+)')
-        return tempo and math.abs(tonumber(tempo) - sync.tempo) < 0.01 and tonumber(offset) == sync.offset
+local function isSong(o) return o ~= nil and o:IsValid() end
+
+-- The song list on screen, if there is one. Searching all objects is slow, so the result is kept until the
+-- next search; do not call this many times per second.
+local list
+local function findList()
+    list = nil
+    for _, w in ipairs(FindAllOf("PagodaSongListWidget") or {}) do
+        if w:IsValid() and w:IsVisible() then list = w; break end
     end
-    local function restore(why)
-        local okM = readFile(meta) and saved() or writeFile(meta, readFile(backup("Meta.json")) or "")
-        local okO = writeFile(ogg, readFile(backup("Audio.ogg")) or "")
-        finish("%s; %s", why, okM and okO and "the song was put back as it was (restart the game)" or ("its files are safe in " .. job.dir))
-    end
-    onGame(function()
-        song = catalog():GetImportedSongFromUniqueId(job.songId)
-        if not (song and song:IsValid()) then error("'" .. job.title .. "' is no longer in the library", 0) end
-        meta, ogg = str(catalog():GetImportedSongJsonPath(song)), str(catalog():GetImportedSongOggPath(song))
-        for name, p in pairs({ ["Meta.json"] = meta, ["Audio.ogg"] = ogg }) do
-            local data = readFile(p)
-            if not data or #data == 0 or not writeFile(backup(name), data) or #(readFile(backup(name)) or "") ~= #data then
-                error("could not back up " .. name .. ", so nothing was changed", 0)
+end
+
+-- The highlighted song in that list: the one clicked last.
+local function selectedSong()
+    if not (list and list:IsValid() and list:IsVisible()) then return nil end
+    local song
+    pcall(function()
+        local entry = list.W_SongListView:BP_GetSelectedItem()
+        if entry and entry:IsValid() then song = entry.SongAsset end
+    end)
+    return isSong(song) and song or nil
+end
+
+-- The song you are on: under the mouse or highlighted in the song list, or else the one that is playing.
+local function currentSong()
+    findList()
+    local song
+    if list then pcall(function() song = list.LastHoveredSong end) end
+    song = isSong(song) and song or selectedSong()
+    if not song then
+        local paused
+        for _, p in ipairs(FindAllOf("PagodaSongPlayer") or {}) do
+            if p:IsValid() then
+                local s = p:GetCurrentSong()
+                if isSong(s) and not p:IsPlayingSilentSong() then
+                    if p:IsSongPlaying() then song = s; break end
+                    if p:IsSongPaused() then paused = s end
+                end
             end
         end
-        log("re-syncing '%s'", job.title)
-        UI.setStage("Re-syncing '" .. job.title .. "'")
-        -- From the original file: LoadExistingSongRawDataForImport would re-encode the game's own ogg,
-        -- losing a little quality and 70 ms of the ending every time.
-        catalog():LoadRawDataForExistingImportedSong(song, job.file, nil)
-    end, function()
-        waitGame("load", CFG.decodeTimeoutSec, function() return song:GetEndTimeWithRawData() > 0 end, function(loaded)
-            if not loaded then return finish("the game could not load '%s'; nothing was changed", job.title) end
-            -- With the old file gone, a file that appears and stops growing is certainly the new one.
-            -- Windows refuses to delete it while the song is playing.
-            if not os.remove(ogg) then
-                onGame(function() catalog():UnloadSongRawDataAfterImport(song) end, function()
-                    finish("'%s' is in use; stop playing it and try again. Nothing was changed", job.title)
-                end)
-                return
-            end
-            onGame(function()
-                applySync(song, sync)
-                catalog():TryAddAndSaveImportedSong(song, nil)
-            end, function()
-                waitForEncode(ogg, function(size)
-                    onGame(function()
-                        pcall(function() catalog():UnloadSongRawDataAfterImport(song) end)
-                        if size <= 0 or not saved() then return restore("the game did not save '" .. job.title .. "'") end
-                        os.remove(backup("Meta.json")); os.remove(backup("Audio.ogg"))
-                        if not CFG.keepStems then Stems.deleteStems(job.dir) end
-                        finish("RE-SYNCED '%s' to %s (%.2f BPM)", job.title, sync.label, sync.tempo)
-                    end)
-                end)
-            end)
-        end)
-    end)
+        song = song or paused
+    end
+    if not song then return nil, "Highlight or play one of your imported songs first." end
+    if not song.bImportedSong then return nil, "'" .. str(song.SongName) .. "' is one of the game's own songs, so its beat cannot be changed." end
+    return describe(song)
+end
+
+-- Give a song in the library a new grid, both in the running game and in its Meta.json. The audio is not
+-- touched. (Never use RenameImportedSong to save: without the raw audio loaded it deletes the song.)
+local function saveGrid(job, grid)
+    local song = catalog():GetImportedSongFromUniqueId(job.songId)
+    if not isSong(song) then return false, "'" .. job.title .. "' is no longer in the library." end
+    local path = str(catalog():GetImportedSongJsonPath(song))
+    local old = readFile(path)
+    if not old then return false, "Not saved: cannot read the song's file." end
+    local new, why = Stems.patchMeta(old, grid)
+    if not new then return false, "Not saved: " .. why .. "." end
+    local first = ROOT .. "\\originals\\" .. job.songId .. ".json"       -- the file as it was before the first change
+    if not fileExists(first) and not (writeFile(first, old) and readFile(first) == old) then return false, "Not saved: no backup could be made." end
+    if not writeFile(path, new) or readFile(path) ~= new then
+        writeFile(path, old)
+        return false, "Not saved: cannot write the song's file."
+    end
+    applySync(song, grid)
+    if list and list:IsValid() and list:IsVisible() then pcall(function() list.W_SongListView:RegenerateAllEntries() end) end   -- shows the new BPM
+    if job.dir and not CFG.keepStems and not analysing[job.dir] then Stems.deleteStems(job.dir) end
+    log("saved '%s': %.2f BPM, beat offset %d ms%s", job.title, grid.tempo, grid.offset,
+        #grid.sections > 0 and string.format(", %d tempo sections", #grid.sections) or "")
+    return true, string.format("Saved: %.2f BPM (was %.2f).", grid.tempo, job.song.tempo), describe(song)
 end
 
 local function saveSettings()
@@ -570,49 +611,51 @@ picker = Picker.new(Stems, CFG, {
         if picker then Stems.savePending(PENDING_FILE, picker.ready) end
         UI.touch()
     end,
+    currentSong = currentSong,
+    save = saveGrid,
+    tuneJob = function(song)
+        local dir = fileExists(song.file) and Stems.workDir(song.file) or nil
+        return { title = song.title, songId = song.songId, song = song, file = song.file, dir = dir, working = dir and analysing[dir],
+                 results = Stems.withSaved(dir and Stems.cached(dir), song) }
+    end,
     import = function(job, sync)
-        deferTask(function()
-            if job.songId then return resyncInGame(job, sync) end
-            busy, current = true, job.title
-            job.sync, job.started, job.attempts = sync, os.time(), nil
-            importIntoGame(job)
-        end)
-        log("%s: '%s'", job.songId and "saving" or "importing", job.title)
+        job.sync, job.started, job.attempts = sync, os.time(), nil
+        log("importing: '%s'", job.title)
+        importJob(job)
     end,
+    -- combo: stems to analyse together; nil: separate the song and analyse every stem
     analyse = function(job, combo)
-        if job.combo then return end
-        job.combo = combo
-        log("analysing %s of '%s' together", Stems.label(combo), job.title)
-        deferTask(function()
-            busy, current = true, job.title
-            runEngine(job, combo, function(results, why)
-                job.combo = nil
-                if results then job.results = results else log("could not analyse %s: %s", Stems.label(combo), why) end
-                picker.combined(job, combo)
-                UI.touch()
-                finish(results and "ANALYSED %s" or "%s could not be analysed", Stems.label(combo))
-            end)
-        end)
-    end,
-    pickSong = function(song)
-        if not fileExists(song.file) then return log("the original audio of '%s' is missing, so it cannot be re-synced", song.title) end
-        for _, j in ipairs(picker.ready) do if j.songId == song.songId then return log("'%s' is already waiting", song.title) end end
-        local job = { title = song.title, artist = song.artist, file = song.file, songId = song.songId, started = os.time() }
-        deferTask(function()
-            busy, current = true, job.title
-            job.dir = Stems.workDir(job.file)
-            job.results = job.dir and Stems.cached(job.dir)
-            if job.results then return offerPick(job) end
-            log("separating stems of '%s'", job.title)
-            runEngine(job, nil, function(results, why)
-                if not results then return finish("stem sync failed: %s", why) end
-                job.results = results
-                offerPick(job)
+        if not job.dir then return log("the original audio of '%s' is missing, so its stems cannot be found", job.title) end
+        if analysing[job.dir] then return end
+        local dir, what = job.dir, combo and Stems.label(combo) or "the stems"
+        analysing[dir], job.working = true, true
+        local work = { title = job.title, file = job.file, dir = dir }
+        log("analysing %s of '%s'", what, job.title)
+        jobs.stage(work, "Waiting to analyse '" .. job.title .. "'")
+        jobs.run("engine", work, function()
+            runEngine(work, combo, function(results, why)
+                ExecuteInGameThread(function()
+                    analysing[dir] = nil
+                    -- The song may have been closed and opened again in the meantime.
+                    for _, j in ipairs({ job, picker.tuning ~= job and picker.tuning or nil }) do
+                        if j.dir == dir then
+                            j.working = nil
+                            if results then j.results = j.song and Stems.withSaved(results, j.song) or results end
+                            picker.analysed(j, combo)
+                        end
+                    end
+                    UI.touch()
+                    if results then finish(work, "ANALYSED %s of '%s'", what, work.title)
+                    else finish(work, "could not analyse %s of '%s': %s", what, work.title, why) end
+                end)
             end)
         end)
     end,
 })
 UI.getView, UI.onFilter = function() return picker.view() end, function(t) return picker.setFilter(t) end
+local lastPicked
+local function pickedId() local s = selectedSong(); return s and s.ImportedSongUniqueId end
+UI.onOpen = function() picker.opened(); lastPicked = pickedId() end
 UI.onClick = function(id)
     local filtering = picker.library
     picker.click(id)
@@ -621,7 +664,7 @@ UI.onClick = function(id)
 end
 
 local function debugSongs()
-    onGame(function()
+    onGame(nil, function()
         local n = 0
         for _, s in ipairs(FindAllOf("PagodaSong") or {}) do
             n = n + 1
@@ -651,7 +694,7 @@ local function enqueue(q)
     if CFG.debug and q == "!debug" then return debugSongs() end
     local delId = CFG.debug and q:match("^!delete%s+(%d+)$")
     if delId then
-        return onGame(function()
+        return onGame(nil, function()
             local cat = catalog()
             local song = cat:GetImportedSongFromUniqueId(tonumber(delId))
             if song and song:IsValid() then
@@ -664,7 +707,7 @@ local function enqueue(q)
     end
     if CFG.debug and q == "!uistate" then
         return log("uistate: open=%s lines=%d dirty=%s stage=%s refreshing=%s ticks=%d runs=%d",
-            tostring(UI.open), #UI.lines, tostring(UI.dirty), tostring(UI.stage), tostring(refreshing), refreshTicks, refreshRuns)
+            tostring(UI.open), #UI.lines, tostring(UI.dirty), tostring(jobs.text(9)), tostring(refreshing), refreshTicks, refreshRuns)
     end
     local control = CFG.debug and q:match("^!click%s+(%S+)")
     if control then return ExecuteInGameThread(function() picker.view(); picker.click(control); UI.touch() end) end
@@ -679,26 +722,23 @@ local function enqueue(q)
         end)
     end
     if q:sub(1, 1) == "!" then return log("unknown command: %s%s", q, CFG.debug and "" or " (debug commands are off)") end
-    if q == current then return log("already working on: %s", q) end
-    for _, v in ipairs(queue) do if v == q then return log("already queued: %s", q) end end
-    table.insert(queue, q)
-    log("queued: %s (%d waiting)", q, #queue)
-    if busy then UI.setStage("Queued (" .. #queue .. " waiting) - busy with current song") end
+    if asked[q] then return log("already working on: %s", q) end
+    asked[q] = true
+    local job = { query = q, title = q }
+    jobs.stage(job, "Queued: " .. baseName(q))
+    jobs.run("download", job, localAudioPath(q) and startLocal or startJob)
 end
 
--- Stage 1: inputs. Queue runner + request.txt watcher.
-LoopAsync(1000, function()
+-- Stage 1: inputs. Starts waiting jobs, and reads request.txt once a second.
+local loops = 0
+LoopAsync(250, function()
     local ok, err = pcall(function()
-        local req = readFile(REQUEST_FILE)
+        jobs.pump()
+        loops = loops + 1
+        local req = loops % 4 == 0 and readFile(REQUEST_FILE)
         if req and trim(req) ~= "" then
             local f = io.open(REQUEST_FILE, "w"); if f then f:close() end
             for line in req:gmatch("[^\r\n]+") do enqueue(line) end
-        end
-        if not busy and #tasks > 0 then
-            table.remove(tasks, 1)()
-        elseif not busy and #queue > 0 then
-            local q = table.remove(queue, 1)
-            if localAudioPath(q) then startLocal(q) else startJob(q) end
         end
     end)
     if not ok then print("[DiscoFetch] request loop: " .. tostring(err) .. "\n") end
@@ -713,7 +753,18 @@ LoopAsync(80, function()
         refreshing = true
         ExecuteInGameThread(function()
             refreshRuns = refreshRuns + 1
-            local ok, err = pcall(UI.refresh)
+            local ok, err = pcall(function()
+                -- Picked another song in the game's list: tune that one.
+                if UI.open and picker.tuning and refreshTicks % 5 == 0 then
+                    local id = pickedId()
+                    if id and id ~= lastPicked then
+                        lastPicked = id
+                        local song = selectedSong()
+                        if song.bImportedSong and picker.follow(describe(song)) then UI.touch() end
+                    end
+                end
+                UI.refresh()
+            end)
             if not ok then print("[DiscoFetch] ui refresh: " .. tostring(err) .. "\n") end
             refreshing = false
         end)
@@ -727,6 +778,24 @@ RegisterKeyBind(Key.F10, { ModifierKey.CONTROL }, function()
         if not ok then log("ui: %s", tostring(err)) end
     end)
 end)
+
+-- Double or halve the beat of the current song, with or without the panel.
+local nudged = {}       -- stands for these messages in the banner
+local function nudge(factor)
+    ExecuteInGameThread(function()
+        local ok, err = pcall(function()
+            local song, why = currentSong()
+            local message
+            if song then _, message = picker.nudge(song, factor) else message = why end
+            detail("%s", message)
+            jobs.stage(nudged, (song and "'" .. song.title .. "': " or "") .. message, 5)
+            UI.touch()
+        end)
+        if not ok then log("could not change the beat: %s", tostring(err)) end
+    end)
+end
+for _, key in ipairs({ Key.OEM_PLUS, Key.ADD }) do RegisterKeyBind(key, { ModifierKey.CONTROL }, function() nudge(2) end) end
+for _, key in ipairs({ Key.OEM_MINUS, Key.SUBTRACT }) do RegisterKeyBind(key, { ModifierKey.CONTROL }, function() nudge(0.5) end) end
 
 RegisterKeyBind(Key.RETURN, function()
     if not UI.open then return end
@@ -744,7 +813,7 @@ RegisterKeyBind(Key.ESCAPE, function()
 end)
 
 if not readFile(REQUEST_FILE) then local f = io.open(REQUEST_FILE, "w"); if f then f:close() end end
-for _, dir in ipairs({ DL_DIR, JOB_DIR, ROOT .. "\\stems" }) do
+for _, dir in ipairs({ DL_DIR, JOB_DIR, ROOT .. "\\stems", ROOT .. "\\originals" }) do
     local probe = io.open(dir .. "\\.probe", "w")
     if probe then probe:close(); os.remove(dir .. "\\.probe") else os.execute('mkdir "' .. dir .. '"') end
 end
