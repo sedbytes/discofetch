@@ -706,9 +706,10 @@ LoopAsync(1000, function()
 end)
 
 -- UI: refresh loop + keys. Keybind callbacks run off the game thread, so hop over.
-LoopAsync(250, function()
+-- An open panel is checked often: two clicks on one control between checks would cancel out.
+LoopAsync(80, function()
     refreshTicks = refreshTicks + 1
-    if not refreshing then
+    if not refreshing and (UI.open or refreshTicks % 3 == 0) then
         refreshing = true
         ExecuteInGameThread(function()
             refreshRuns = refreshRuns + 1

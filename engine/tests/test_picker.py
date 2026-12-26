@@ -100,14 +100,42 @@ def test_unticking_everything_blocks_import(panel):
     assert panel.calls == []
 
 
-def test_half_double_and_sections(panel):
+def test_multiplier_steps_until_the_limit(panel):
     panel.p.add(panel.job())
-    panel.p.click("half")
-    assert "60.50 BPM" in panel.view()["summary"]
-    panel.p.click("double")
+    job = panel.p.ready[1]
+    job.results.rows.drums.tempo = 60.5
+    seen = []
+    for _ in range(4):
+        v = panel.view()
+        seen.append((v["tweaks"]["factor"].text, v["summary"].split(",")[0], bool(v["tweaks"]["faster"].off)))
+        panel.p.click("faster")         # does nothing at the limit
+    assert seen == [("BPM x1", "Result: 60.50 BPM", False), ("BPM x2", "Result: 121.00 BPM", False),
+                    ("BPM x4", "Result: 242.00 BPM", True), ("BPM x4", "Result: 242.00 BPM", True)]
+    for _ in range(4):
+        panel.p.click("slower")
+    v = panel.view()["tweaks"]
+    assert v["factor"].text == "BPM x1" and v["slower"].off and not v["faster"].off
+    job.results.rows.drums.tempo = 240
+    panel.p.click("slower")
+    panel.p.click("slower")
     v = panel.view()
-    assert "242.00 BPM" in v["summary"] and not v["tweaks"]["half"].on
-    panel.p.click("double")
+    assert v["tweaks"]["factor"].text == "BPM x1/4" and "60.00 BPM" in v["summary"] and v["tweaks"]["slower"].off
+
+
+def test_multiplier_can_be_undone_after_changing_row(panel):
+    panel.p.add(panel.job())
+    panel.p.click("slower")
+    panel.p.click("row:drums")
+    panel.p.click("row:bass")           # 90 BPM at x1/2 is below the limit
+    v = panel.view()
+    assert "cannot go below 50" in v["summary"] and v["actions"]["go"].off
+    assert v["tweaks"]["slower"].off and not v["tweaks"]["faster"].off
+    panel.p.click("faster")
+    assert "90.00 BPM" in panel.view()["summary"]
+
+
+def test_sections_option(panel):
+    panel.p.add(panel.job())
     panel.p.click("sections")
     assert "119.00 BPM" in panel.view()["summary"] and "1 tempo changes" in panel.view()["summary"]
     panel.p.click("row:mix")            # has no sections, so the option goes away
@@ -116,20 +144,11 @@ def test_half_double_and_sections(panel):
     assert not panel.view()["tweaks"]["sections"].on
 
 
-def test_half_tempo_below_the_limit_is_refused(panel):
-    panel.p.add(panel.job())
-    panel.p.click("row:drums")
-    panel.p.click("row:bass")
-    panel.p.click("half")
-    v = panel.view()
-    assert "cannot go below 50" in v["summary"] and v["actions"]["go"].off
-
-
 def test_next_song_starts_fresh(panel):
     panel.p.add(panel.job("One"))
     panel.p.add(panel.job("Two", best=None))
     assert "1 of 2" in panel.view()["title"]
-    panel.p.click("double")
+    panel.p.click("faster")
     panel.p.click("discard")
     assert "Two" in panel.view()["title"] and panel.on() == ["row:game"]
     assert panel.calls == []

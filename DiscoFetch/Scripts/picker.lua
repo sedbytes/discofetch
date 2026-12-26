@@ -46,6 +46,14 @@ function P.new(S, cfg, hooks)
         return row and row.var ~= nil
     end
 
+    -- Would multiplying the BPM once more (by 2 or 0.5) go past the game's limit on that side?
+    local function blocked(by)
+        local row = job().results.rows[chosenKey() or ""]
+        if not row then return true end
+        local _, _, limit = S.grid(row, { factor = opt.factor * by, sections = opt.sections })
+        return limit == (by < 1 and "low" or "high")
+    end
+
     local function percent(x) return string.format("%d%%", math.floor(x * 100 + 0.5)) end
 
     local function rowText(r)
@@ -64,7 +72,7 @@ function P.new(S, cfg, hooks)
     end
 
     -- Returns { options = {...}, title, slots = {...}, tweaks = {...}, summary, actions = {...} };
-    -- each control is { id, text, on, off (cannot be clicked) }.
+    -- each control is { id, text, on (nil: plain text, no tick box), off (cannot be clicked) }.
     function self.view()
         sync()
         local v = { options = {}, slots = {}, tweaks = {}, actions = {} }
@@ -99,11 +107,12 @@ function P.new(S, cfg, hooks)
         local grid, why = chosenGrid()
         if grid ~= "game" and grid ~= "combine" then
             v.tweaks = {
-                { id = "half", text = "Half BPM", on = opt.factor == 0.5 },
-                { id = "double", text = "Double BPM", on = opt.factor == 2 },
-                { id = "shift", text = "Shift half a beat", on = opt.shift },
+                { id = "slower", text = "[ - ]", off = blocked(0.5) },
+                { id = "factor", text = "BPM " .. S.times(opt.factor) },
+                { id = "faster", text = "[ + ]", off = blocked(2) },
+                { id = "shift", text = "Shift half a beat", on = opt.shift or false },
             }
-            if hasSections() then table.insert(v.tweaks, { id = "sections", text = "Tempo sections", on = opt.sections }) end
+            if hasSections() then table.insert(v.tweaks, { id = "sections", text = "Tempo sections", on = opt.sections or false }) end
         end
         if self.message then v.summary = self.message
         elseif grid == "game" then v.summary = "The game finds the beat itself, as without stem sync."
@@ -161,8 +170,8 @@ function P.new(S, cfg, hooks)
                 sel = { [arg] = true }
             end
             if not hasSections() then opt.sections = nil end
-        elseif kind == "half" then opt.factor = opt.factor == 0.5 and 1 or 0.5
-        elseif kind == "double" then opt.factor = opt.factor == 2 and 1 or 2
+        elseif kind == "slower" and not blocked(0.5) then opt.factor = opt.factor / 2
+        elseif kind == "faster" and not blocked(2) then opt.factor = opt.factor * 2
         elseif kind == "shift" then opt.shift = not opt.shift
         elseif kind == "sections" then opt.sections = not opt.sections
         elseif kind == "go" then self.go()

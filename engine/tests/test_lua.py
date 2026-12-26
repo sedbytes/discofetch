@@ -99,12 +99,47 @@ def test_sections_stay_continuous(S, factor, shift):
         assert np.percentile(err, 95) < 0.025
 
 
+@pytest.mark.parametrize("shift", [False, True])
+@pytest.mark.parametrize("factor,base", [(0.25, 220), (4, 62)])
+def test_quarter_and_quadruple_stay_in_sync(S, factor, base, shift):
+    """At x1/4 a section can start between two remaining beats; the grid must still only use real beats."""
+    mod, lua, _, tmp = S
+    # Sections of 2 mod 4 beats are the hard case. Written by hand: the engine would double 62 BPM.
+    t, beats, marks = 0.2, [], []
+    for bpm, n in [(base, 130), (base * 1.02, 98), (base * 0.99, 162), (base * 1.01, 120)]:
+        marks.append((t, bpm))
+        beats += [t + i * 60 / bpm for i in range(n)]
+        t += n * 60 / bpm
+    beats = np.array(beats)
+    row = lua.eval("function() return { key='drums', tempo=1, offset=0, halfShift=0, var={ halfShift=0, sections={} } } end")()
+    row["var"].tempo, row["var"].offset = marks[0][1], marks[0][0] * 1000
+    for i, (start, bpm) in enumerate(marks[1:], 1):
+        row["var"].sections[i] = lua.table(start=start, tempo=bpm)
+    g = mod.grid(row, lua.table(factor=factor, sections=True, shift=shift))
+    p = played(g, beats[-1])
+    if factor < 1:
+        # The beat interval that spans a tempo change is an average, so beats next to it are slightly off ...
+        assert distance(p, beats).max() < 0.025 and np.median(distance(p, beats)) < 0.008
+        assert np.diff(p).max() < 1.05 * 60 / (base * 0.99 * factor)        # no beat is skipped
+        # ... but that never carries over: every section starts on a real beat.
+        assert distance([s.start for s in g.sections.values()], beats).max() < 0.001
+    elif not shift:
+        assert distance(beats[:-1], p).max() < 0.004
+    ends = [(g.offset / 1000, g.tempo)] + [(s.start, s.tempo) for s in g.sections.values()]
+    for (a, bpm), (b, _) in zip(ends, ends[1:]):
+        n = (b - a) * bpm / 60
+        assert n == pytest.approx(round(n), abs=0.01)
+    for (_, bpm), (_, true) in zip(ends, marks):
+        assert bpm == pytest.approx(true * factor, rel=0.01)
+
+
 def test_limits_and_empty_stems(S):
     mod, lua, _, tmp = S
     beats = np.arange(0.1, 235, 60 / 90)
     d, _ = results(tmp, beats, beats[::4])
     r = mod.results(d)
-    assert mod.grid(r.rows["drums"], lua.table(factor=0.5)) == (None, "the game cannot go below 50 BPM")
+    assert mod.grid(r.rows["drums"], lua.table(factor=0.5)) == (None, "the game cannot go below 50 BPM", "low")
+    assert mod.grid(r.rows["drums"], lua.table(factor=4))[2] == "high"
     assert mod.grid(r.rows["piano"], lua.table(factor=1))[0] is None
     assert r.best == "drums"
     assert mod.results(str(tmp / "nowhere")) is None

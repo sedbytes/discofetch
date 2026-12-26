@@ -120,11 +120,16 @@ function S.cached(dir)
     return r and r.model == cfg.stemModel and r or nil
 end
 
+-- 2 -> "x2", 0.25 -> "x1/4"
+function S.times(factor)
+    return factor < 1 and string.format("x1/%d", math.floor(1 / factor + 0.5)) or string.format("x%d", math.floor(factor + 0.5))
+end
+
 -- Build the grid to give the game.
---   factor    0.5, 1 or 2. Every beat that remains is still on a detected beat, so the song stays in sync.
---   shift     move the grid by half of its own beat; at half tempo that is the other set of real beats
+--   factor    a power of two. Every beat that remains is still on a detected beat, so the song stays in sync.
+--   shift     move the grid by half of its own beat; below x1 that is another set of real beats
 --   sections  follow the tempo changes instead of using one BPM
--- Returns { tempo, offset (ms), sections, label }, or nil and the reason.
+-- Returns { tempo, offset (ms), sections, label }, or nil, the reason, and which limit was hit ("low" / "high").
 function S.grid(row, opt)
     if not row or row.none then return nil, "no steady beat was found in that stem" end
     local factor, from = opt.factor or 1, (opt.sections and row.var) or row
@@ -133,19 +138,25 @@ function S.grid(row, opt)
         tempos[#tempos + 1], marks[#marks + 1] = s.tempo * factor, s.start
     end
     for _, t in ipairs(tempos) do
-        if t < S.MIN_BPM then return nil, string.format("the game cannot go below %d BPM", S.MIN_BPM) end
-        if t > S.MAX_BPM then return nil, string.format("the game cannot go above %d BPM", S.MAX_BPM) end
+        if t < S.MIN_BPM then return nil, string.format("the game cannot go below %d BPM", S.MIN_BPM), "low" end
+        if t > S.MAX_BPM then return nil, string.format("the game cannot go above %d BPM", S.MAX_BPM), "high" end
     end
-    -- At half tempo only every second beat remains; start on the one that has the downbeats.
+    -- Below x1 only some beats remain; start on one that has the downbeats.
     if factor < 1 then marks[1] = marks[1] + from.halfShift * 60 / from.tempo end
-    if opt.shift then
-        -- Keep each section start exactly on a beat of the section before it, as the engine does.
-        local original = { table.unpack(marks) }
-        marks[1] = marks[1] + 30 / tempos[1]
-        for i = 2, #marks do
-            local beat = 60 / tempos[i - 1]
-            marks[i] = marks[i - 1] + math.floor((original[i] - original[i - 1]) / beat + 0.5) * beat
+    -- Each section must start exactly on a beat of the section before it, as the engine makes them. Two things
+    -- can put the grid half a beat away from a section's start: "shift", and x1/4, where a section may start
+    -- between two of the beats that remain. Such a section starts half a beat later instead.
+    local late = opt.shift and 0.5 or 0
+    local original, before = { table.unpack(marks) }, { table.unpack(tempos) }
+    marks[1] = marks[1] + late * 60 / tempos[1]
+    for i = 2, #marks do
+        local halves = math.floor((original[i] - original[i - 1]) * before[i - 1] / 30 + 0.5)     -- length in half beats
+        local nextLate = (late - halves / 2) % 1
+        if late ~= 0 or nextLate ~= 0 then
+            marks[i] = original[i] + nextLate * 60 / before[i]
+            tempos[i - 1] = 60 * (halves / 2 + nextLate - late) / (marks[i] - marks[i - 1])      -- a whole number of beats
         end
+        late = nextLate
     end
     local beat = 60000 / tempos[1]
     local offset = math.floor((marks[1] * 1000) % beat + 0.5)
@@ -153,7 +164,7 @@ function S.grid(row, opt)
     local sections = {}
     for i = 2, #marks do sections[i - 1] = { start = marks[i], tempo = tempos[i] } end
     return { tempo = tempos[1], offset = offset, sections = sections,
-             label = S.label(row.key) .. (factor == 0.5 and ", half tempo" or factor == 2 and ", double tempo" or "") }
+             label = S.label(row.key) .. (factor ~= 1 and " " .. S.times(factor) or "") }
 end
 
 -- Delete the separated audio but keep the small results file, so another stem can be chosen later at once.

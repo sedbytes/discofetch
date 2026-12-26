@@ -10,7 +10,7 @@ local MAX_LINES = 6
 
 -- Clickable controls. Binding a click callback crashes on UE 5.8, so each one is a check box drawn as
 -- plain text, and refresh() looks for boxes whose state is not what we last set: those were clicked.
-local POOLS = { options = 6, slots = 10, tweaks = 4, actions = 2 }
+local POOLS = { options = 6, slots = 10, tweaks = 5, actions = 2 }
 local controls = {}          -- pool name -> list of { box, label, id, on, off, shown, text }
 UI.getView, UI.onClick, UI.onFilter = nil, nil, nil     -- set by main.lua
 UI.viewDirty = true
@@ -96,7 +96,7 @@ local function drawPool(name, items)
         local item = items[i]
         if item then
             local on = item.on and true or false
-            local str = name == "actions" and ("> " .. item.text) or name == "slots" and item.on == nil and item.text or ((on and "[x] " or "[  ] ") .. item.text)
+            local str = name == "actions" and ("> " .. item.text) or item.on == nil and item.text or ((on and "[x] " or "[  ] ") .. item.text)
             local col = item.off and DISABLED or name == "actions" and ACTION or on and ON or OFF
             c.id, c.off = item.id, item.off
             if c.on ~= on then c.on = on; c.box:SetIsChecked(on) end

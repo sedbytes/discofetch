@@ -48,10 +48,11 @@ When a song has been analysed, it waits in the panel until you choose:
 - **Tick a row** to sync to that stem. *On beat* is how many of the detected beats fit the BPM; *heard* is how
   much of the song has a beat in that stem. You want both high. Drums are usually best.
 - **Tick several stems** to analyse them together. This takes a few extra seconds.
-- **Half BPM / Double BPM** keep the song in sync: every beat that remains is still on a detected beat. Half BPM
-  starts on the downbeats. The game only accepts 50 to 320 BPM.
-- **Shift half a beat** moves the grid if it landed on the off-beats. With Half BPM, it switches to the other
-  set of beats.
+- **[ - ] / [ + ]** halve or double the BPM each time you press them (x1/2, x1, x2, x4...). The song stays in sync:
+  every beat that remains is still on a detected beat, starting from a downbeat. The game only accepts 50 to
+  320 BPM, so a button goes grey when the next step would pass that.
+- **Shift half a beat** moves the grid if it landed on the off-beats. Below x1, it switches to another set of
+  beats.
 - **Tempo sections** appears when one BPM doesn't fit, such as a live drummer who drifts. It follows the tempo
   with several sections.
 - **Game's own analysis** imports the song as if stem sync were off.
