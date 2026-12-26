@@ -61,3 +61,25 @@ def test_a_job_that_cannot_start_does_not_block_its_lane():
     jobs.run("game", lua.table(n=2), lambda j: started.append(j.n))
     jobs.pump()
     assert errors == [(1, "broken")] and started == [2] and jobs.count("game") == (1, 0)
+
+
+def test_a_lost_game_thread_call_is_tried_again():
+    """UE4SS sometimes drops a function given to ExecuteInGameThread; the panel must not freeze then."""
+    source = (JOBS.parent / "main.lua").read_text(encoding="utf-8")
+    start = source.index("local function oneAtATime")
+    lua = lua54.LuaRuntime()
+    now, queue, ran = [100], [], []
+    lua.globals().ExecuteInGameThread = queue.append
+    lua.globals().os.time = lambda: now[0]
+    run = lua.execute(source[start:source.index("\nend\n", start) + 5] + "return oneAtATime(2)")
+    run(lambda: ran.append("a"))
+    run(lambda: ran.append("too early"))
+    assert len(queue) == 1
+    now[0] += 3
+    run(lambda: ran.append("b"))        # "a" seems lost
+    queue[1]()
+    queue[0]()                          # it was only late
+    assert ran == ["b"]
+    run(lambda: ran.append("c"))
+    queue[2]()
+    assert ran == ["b", "c"]

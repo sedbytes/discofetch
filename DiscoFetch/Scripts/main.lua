@@ -132,7 +132,7 @@ local jobs = Jobs.new({ download = math.max(1, CFG.maxDownloads), engine = math.
 UI.getStage = function() return jobs.text(4) end
 local asked = {}      -- what was typed -> true while it is being worked on
 local picker          -- the panel's stem picker (created below)
-local refreshing, refreshTicks, refreshRuns = false, 0, 0
+local refreshTicks, refreshRuns = 0, 0
 
 -- Catch PagodaSong objects the moment the game constructs them (FindAllOf can miss late objects).
 local newSongs = {}
@@ -162,21 +162,35 @@ local function onGame(job, fn, cb)
     end)
 end
 
+-- UE4SS now and then loses a function given to ExecuteInGameThread ("Ref was not function" in UE4SS.log), so
+-- never wait for one without a limit. Returns run(fn), which does nothing while the last fn is still waiting.
+local function oneAtATime(limitSec)
+    local since, turn = nil, 0
+    return function(fn)
+        if since and os.time() - since <= limitSec then return end
+        since, turn = os.time(), turn + 1
+        local mine = turn
+        ExecuteInGameThread(function()
+            if mine ~= turn then return end         -- only late, not lost: another one has taken its place
+            fn()
+            since = nil
+        end)
+    end
+end
+
 -- Poll cond() on the game thread every 500 ms; onDone(true, value) when it returns a truthy value.
 local function waitGame(label, timeoutSec, cond, onDone)
-    local deadline, st = os.time() + timeoutSec, { inflight = false, value = nil, err = false }
+    local deadline, st = os.time() + timeoutSec, { value = nil, err = false }
+    local run = oneAtATime(5)
     LoopAsync(500, function()
         if st.err then onDone(false); return true end
         if st.value then onDone(true, st.value); return true end
         if os.time() > deadline then log("%s: timed out after %ds", label, timeoutSec); onDone(false); return true end
-        if not st.inflight then
-            st.inflight = true
-            ExecuteInGameThread(function()
-                local ok, r = pcall(cond)
-                if not ok then log("%s: %s", label, tostring(r)); st.err = true elseif r then st.value = r end
-                st.inflight = false
-            end)
-        end
+        run(function()
+            if st.err or st.value then return end
+            local ok, r = pcall(cond)
+            if not ok then log("%s: %s", label, tostring(r)); st.err = true elseif r then st.value = r end
+        end)
         return false
     end)
 end
@@ -778,8 +792,8 @@ local function enqueue(q)
         end)
     end
     if CFG.debug and q == "!uistate" then
-        return log("uistate: open=%s lines=%d dirty=%s stage=%s refreshing=%s ticks=%d runs=%d",
-            tostring(UI.open), #UI.lines, tostring(UI.dirty), tostring(jobs.text(9)), tostring(refreshing), refreshTicks, refreshRuns)
+        return log("uistate: open=%s lines=%d dirty=%s stage=%s ticks=%d runs=%d",
+            tostring(UI.open), #UI.lines, tostring(UI.dirty), tostring(jobs.text(9)), refreshTicks, refreshRuns)
     end
     local control = CFG.debug and q:match("^!click%s+(%S+)")
     if control then return ExecuteInGameThread(function() picker.view(); picker.click(control); UI.touch() end) end
@@ -820,11 +834,11 @@ end)
 
 -- UI: refresh loop + keys. Keybind callbacks run off the game thread, so hop over.
 -- An open panel is checked often: two clicks on one control between checks would cancel out.
+local refresh = oneAtATime(2)
 LoopAsync(80, function()
     refreshTicks = refreshTicks + 1
-    if not refreshing and (UI.open or refreshTicks % 3 == 0) then
-        refreshing = true
-        ExecuteInGameThread(function()
+    if UI.open or refreshTicks % 3 == 0 then
+        refresh(function()
             refreshRuns = refreshRuns + 1
             local ok, err = pcall(function()
                 -- Picked another song in the game's list: tune that one.
@@ -839,7 +853,6 @@ LoopAsync(80, function()
                 UI.refresh()
             end)
             if not ok then print("[DiscoFetch] ui refresh: " .. tostring(err) .. "\n") end
-            refreshing = false
         end)
     end
     return false
