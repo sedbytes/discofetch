@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "discostems"
+version = "0.1.0"
+description = "Stem separation and per-stem BPM / beat-offset detection for DiscoFetch"
+requires-python = ">=3.10,<3.14"
+license = "MIT"
+dependencies = [
+    "audio-separator[cpu]==0.49.2",   # [cpu] only selects onnxruntime; RoFormer and Demucs models use torch (CUDA)
+    "beat-this==1.1.0",
+    "soundfile>=0.12",
+    "soxr",
+    "numpy>=2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "lupa"]
+
+[project.scripts]
+discostems = "discostems.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/discostems"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

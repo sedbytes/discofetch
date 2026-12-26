@@ -135,6 +135,17 @@ local function waitGame(label, timeoutSec, cond, onDone)
     end)
 end
 
+-- Replace the game's own beat analysis with a chosen grid: { tempo, offset (ms), label, sections? }.
+-- sections is a list of { start (sec), tempo } for songs that one BPM cannot fit.
+local function applySync(song, sync)
+    song:SetTempoAndBeatOffset(sync.tempo, sync.offset)
+    local sections = {}
+    for i, s in ipairs(sync.sections or {}) do sections[i] = { Tempo = s.tempo, StartAbsoluteTime = s.start } end
+    song.SongCrafterData.CustomTempoSections = sections
+    log("synced to %s: %.2f BPM, beat offset %d ms%s", sync.label, sync.tempo, sync.offset,
+        #sections > 0 and string.format(", %d tempo sections", #sections) or "")
+end
+
 -- Stage 3: the game's own pipeline: decode -> BeatThis analysis -> save -> rename.
 local function importIntoGame(job)
     local before, song
@@ -205,6 +216,7 @@ local function importIntoGame(job)
                         else
                             log("analysis did not report success; saving with game defaults (fix tempo in the song editor)")
                         end
+                        if job.sync then applySync(song, job.sync) end
                         UI.setStage("Saving '" .. job.title .. "'")
                         catalog():TryAddAndSaveImportedSong(song, nil)
                     end, function()

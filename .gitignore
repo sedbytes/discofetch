@@ -9,3 +9,8 @@ DiscoFetch/ui_widgets.txt
 # release builds
 dist/
 *.zip
+
+# Python build output
+__pycache__/
+*.egg-info/
+.pytest_cache/
