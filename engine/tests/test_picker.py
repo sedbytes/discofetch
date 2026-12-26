@@ -29,6 +29,7 @@ class Panel:
                 return { songId=o.songId, title=o.title, artist=o.artist, tempo=g.tempo, offset=g.offset, sections=g.sections, auto=o.auto }
             end }""")
         self.save_ok = True
+        self.audio = ["mix", "drums", "bass"]
 
         def save(job, grid):
             self.calls.append(("save", job.title, round(grid.tempo, 2), grid.offset, len(grid.sections)))
@@ -40,6 +41,8 @@ class Panel:
             "currentSong": lambda: self.current,
             "save": save,
             "changed": lambda: None,
+            "stemAudio": lambda job: self.lua.table(**{k: True for k in self.audio}),
+            "listen": lambda what: self.calls.append(("listen", "+".join(sorted(what["keys"].keys())), what.jump) if what else ("quiet",)),
             "engineReady": lambda: self.engine,
             "librarySongs": lambda: self.songs,
         }))
@@ -53,7 +56,7 @@ class Panel:
 
     def view(self):
         v = self.p.view()
-        return {k: {c.id: c for c in v[k].values()} for k in ("options", "slots", "tweaks", "actions")} | {"title": v.title, "summary": v.summary}
+        return {k: {c.id: c for c in v[k].values()} for k in ("options", "slots", "listen", "seek", "tweaks", "actions")} | {"title": v.title, "summary": v.summary}
 
     def on(self):
         return [k for k, c in self.view()["slots"].items() if c.on]
@@ -294,3 +297,45 @@ def test_without_the_engine_stem_options_are_off(panel):
     panel.engine = False
     v = panel.view()["options"]
     assert v["stemSync"].off and not v["library"].off and not v["format:mp3"].off
+
+
+def test_listening_to_stems(panel):
+    panel.p.add(panel.job(file="'a.flac'", dir="'d'"))
+    v = panel.view()
+    assert list(v["listen"]) == ["listen", "hear:mix", "hear:drums", "hear:bass"] and not v["seek"]
+    panel.p.click("hear:mix")
+    panel.p.click("hear:drums")         # replaces the mix
+    panel.p.click("hear:bass")          # joins the drums
+    panel.p.click("ahead")
+    assert panel.calls == [("listen", "mix", 0), ("listen", "drums", 0), ("listen", "bass+drums", 0), ("listen", "bass+drums", 10)]
+    assert panel.view()["listen"]["hear:bass"].on and panel.view()["seek"]
+    assert panel.on() == ["row:drums"]                      # what you hear is not what you sync to
+    panel.p.click("hear:drums")
+    panel.p.click("hear:bass")
+    assert panel.calls[-1] == ("listen", "", 10) and not panel.view()["seek"]
+    panel.p.click("hear:piano")                             # no audio
+    assert len(panel.calls) == 6
+    panel.p.closed()
+    panel.p.closed()
+    assert panel.calls[6:] == [("quiet",)]
+
+
+def test_another_song_stops_listening(panel):
+    panel.p.add(panel.job("One", file="'a.flac'"))
+    panel.p.add(panel.job("Two", file="'b.flac'"))
+    panel.p.click("hear:drums")
+    panel.p.click("discard")
+    assert panel.view()["title"].startswith("Sync 'Two'") and panel.calls[-1] == ("quiet",)
+    panel.p.click("hear:drums")
+    panel.p.click("library")
+    assert panel.calls[-1] == ("quiet",)
+
+
+def test_stem_audio_can_be_made_again(panel):
+    panel.stems, panel.audio = True, ["mix"]
+    panel.p.tune(panel.lua.table(songId=1, title="S", artist="", tempo=120, offset=10))
+    assert panel.view()["actions"]["stems"].text == "Get stem audio"
+    panel.audio = ["mix", "drums"]
+    assert "stems" not in panel.view()["actions"]
+    panel.engine = False
+    assert not panel.view()["listen"]

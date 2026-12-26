@@ -11,14 +11,21 @@ P.SLOTS = 10            -- rows available for stems or library songs
 local FORMATS = { "mp3", "flac", "wav" }
 
 -- hooks: import(job, sync), analyse(job, combo or nil), save(job, grid) -> ok, message, changed(),
+--        stemAudio(job) -> { [key] = true } for what can be played, listen(what to play, or nil to stop),
 --        librarySongs(), currentSong() -> song or nil and a reason, tuneJob(song) -> job, engineReady()
 function P.new(S, cfg, hooks)
-    local self = { ready = {}, tuning = nil, library = false, filter = "", message = nil, undo = {} }
+    local self = { ready = {}, tuning = nil, library = false, filter = "", message = nil, undo = {},
+                   listening = nil }      -- { file, dir, keys = { [stem] = true }, jump = seconds skipped so far }
     local sel, opt, songs, shownJob = {}, {}, {}, nil
 
     local function job() return self.tuning or self.ready[1] end
 
+    local function quiet()
+        if self.listening then self.listening = nil; hooks.listen(nil) end
+    end
+
     local function reset()
+        if self.listening and not (job() and job().file == self.listening.file) then quiet() end
         shownJob, sel, opt, self.message = job(), {}, { factor = 1 }, nil
         local best = shownJob and shownJob.results.best
         sel[best or "game"] = true
@@ -100,6 +107,8 @@ function P.new(S, cfg, hooks)
         if song then self.tune(song) else sync() end
     end
 
+    function self.closed() quiet() end
+
     -- Another song was picked in the game's list while tuning.
     function self.follow(song)
         if not self.tuning or self.library or song.songId == self.tuning.songId then return false end
@@ -107,11 +116,11 @@ function P.new(S, cfg, hooks)
         return true
     end
 
-    -- Returns { options = {...}, title, slots = {...}, tweaks = {...}, summary, actions = {...} };
+    -- Returns { options = {...}, title, slots = {...}, listen = {...}, seek = {...}, tweaks = {...}, summary, actions = {...} };
     -- each control is { id, text, on (nil: plain text, no tick box), off (cannot be clicked) }.
     function self.view()
         sync()
-        local v = { options = {}, slots = {}, tweaks = {}, actions = {} }
+        local v = { options = {}, slots = {}, listen = {}, seek = {}, tweaks = {}, actions = {} }
         for _, f in ipairs(FORMATS) do table.insert(v.options, { id = "format:" .. f, text = f:upper(), on = cfg.downloadFormat == f }) end
         table.insert(v.options, { id = "stemSync", text = "Stem sync", on = cfg.stemSync, off = not hooks.engineReady() })
         table.insert(v.options, { id = "keepStems", text = "Keep stems", on = cfg.keepStems, off = not hooks.engineReady() })
@@ -144,6 +153,17 @@ function P.new(S, cfg, hooks)
         end
         if not self.tuning then table.insert(v.slots, { id = "row:game", text = "Game's own analysis", on = sel.game or false }) end
 
+        local audio, playing = hooks.engineReady() and hooks.stemAudio(j) or {}, self.listening and self.listening.keys or {}
+        local separated = false
+        for _, key in ipairs(S.ORDER) do
+            if audio[key] then
+                if #v.listen == 0 then v.listen[1] = { id = "listen", text = "Listen:" } end
+                table.insert(v.listen, { id = "hear:" .. key, text = S.label(key), on = playing[key] or false })
+                separated = separated or key ~= "mix"
+            end
+        end
+        if next(playing) then v.seek = { { id = "back", text = "<< 10 s" }, { id = "ahead", text = "10 s >>" } } end
+
         local grid, why = chosenGrid()
         if grid ~= "game" and grid ~= "combine" then
             v.tweaks = {
@@ -165,8 +185,8 @@ function P.new(S, cfg, hooks)
         local verb = grid == "combine" and "Analyse together" or self.tuning and "Save" or "Import"
         v.actions = { { id = "go", text = verb, off = not grid or unchanged() or grid == "combine" and j.working ~= nil } }
         if self.tuning then
-            if not j.results.stems then
-                table.insert(v.actions, { id = "stems", text = j.working and "Finding stems..." or "Find stems", off = j.working ~= nil or not hooks.engineReady() })
+            if not j.results.stems or not separated then      -- the audio may have been deleted ("Keep stems" off)
+                table.insert(v.actions, { id = "stems", text = j.working and "Finding stems..." or j.results.stems and "Get stem audio" or "Find stems", off = j.working ~= nil or not hooks.engineReady() })
             end
             if self.undo[j.songId] then table.insert(v.actions, { id = "undo", text = "Undo" }) end
         else
@@ -231,7 +251,7 @@ function P.new(S, cfg, hooks)
         local kind, arg = id:match("^(%w+):?(.*)$")
         if kind == "format" then cfg.downloadFormat = arg; hooks.changed()
         elseif kind == "stemSync" or kind == "keepStems" then cfg[kind] = not cfg[kind]; hooks.changed()
-        elseif kind == "library" then self.library = not self.library
+        elseif kind == "library" then self.library = not self.library; quiet()
         elseif kind == "current" then
             if self.tuning and not self.library then self.tuning = nil; return sync() end
             local song, why = hooks.currentSong()
@@ -249,6 +269,19 @@ function P.new(S, cfg, hooks)
                 sel[arg] = not wasOn or nil
             end
             if not hasSections() then opt.sections = nil elseif sel.saved then opt.sections = true end
+        elseif kind == "hear" then
+            local j = job()
+            if not hooks.stemAudio(j)[arg] then return end
+            local l = self.listening or { file = j.file, dir = j.dir, keys = {}, jump = 0 }
+            local wasOn = l.keys[arg]
+            -- The full mix already has every stem in it, so it plays alone. Stems play together.
+            if arg == "mix" then l.keys = {} else l.keys.mix = nil end
+            l.keys[arg] = not wasOn or nil
+            self.listening = l
+            hooks.listen(l)
+        elseif (kind == "back" or kind == "ahead") and self.listening then
+            self.listening.jump = self.listening.jump + (kind == "back" and -10 or 10)
+            hooks.listen(self.listening)
         elseif kind == "slower" and not blocked(0.5) then opt.factor = opt.factor / 2
         elseif kind == "faster" and not blocked(2) then opt.factor = opt.factor * 2
         elseif kind == "shift" then opt.shift = not opt.shift

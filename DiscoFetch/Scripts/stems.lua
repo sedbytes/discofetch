@@ -72,6 +72,35 @@ function S.start(dir, song, combo)
     return true
 end
 
+-- Which stems of a song have their audio on disk: { [stem] = true }
+function S.audio(dir)
+    local out = {}
+    for _, name in ipairs(S.ORDER) do if name ~= "mix" and exists(dir .. "\\" .. name .. ".flac") then out[name] = true end end
+    return out
+end
+
+-- What the player should do now, as one line (read by engine/src/discostems/player.py). l is picker.listening.
+function S.listenLine(id, beat, l)
+    local keys = {}
+    for _, k in ipairs(S.ORDER) do if l.keys[k] then keys[#keys + 1] = k end end
+    return table.concat({ id, beat, table.concat(keys, "+"), l.jump, l.file, l.dir, "end" }, "\t")
+end
+
+-- Start the player. It follows `file` and ends by itself; whatever it writes to `logFile` went wrong.
+function S.startPlayer(file, id, logFile)
+    local esc = function(x) return (x:gsub("%%", "%%%%")) end
+    local bat = root .. "\\jobs\\listen.bat"
+    local f = io.open(bat, "wb")
+    if not f then return false end
+    -- pythonw and start /b: no window stays open while the music plays
+    f:write("@echo off\r\nchcp 65001 >nul\r\nstart \"\" /b " .. q(esc(engineDir() .. "\\env\\Scripts\\pythonw.exe")) ..
+        " -W ignore -m discostems.cli play " .. q(esc(file)) .. " --id " .. id .. " --volume " .. cfg.listenVolume ..
+        " > " .. q(esc(logFile)) .. " 2>&1\r\n")
+    f:close()
+    runBatch(bat)
+    return true
+end
+
 -- "running", percent, text  |  "done"  |  "failed", reason
 function S.poll(dir)
     local code = readFile(dir .. "\\finished.txt")

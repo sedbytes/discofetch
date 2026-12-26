@@ -78,6 +78,16 @@ which it uses for things like animation speed, when the song starts again.
 
 This works for songs you imported, not for the game's own songs.
 
+### Listen to the stems
+
+The **Listen** row plays the full mix or any stem of the song in the panel, so you can hear what you are syncing
+to. Tick several stems to hear them together; switching keeps your place in the song. Untick everything to pause,
+and use **<< 10 s** / **10 s >>** to skip. It starts a little way into the song, because intros are often silent.
+The game's own music pauses meanwhile and continues when you close the panel or move to another song.
+
+This needs the separated audio. If it was deleted because **Keep stems** is off, **Get stem audio** makes it again.
+`listenVolume` in `config.lua` sets how loud it is.
+
 ### Several songs at once
 
 Downloads (up to 3), one stem analysis and one import run at the same time, so you can enter several songs in a

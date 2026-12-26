@@ -19,6 +19,7 @@ local CFG = {
     stemDevice         = "auto",    -- "auto" uses the GPU when there is one; "cpu" never does
     engineDir          = nil,       -- where engine\setup.ps1 installed the stem engine; nil = %USERPROFILE%\.discofetch
     stemTimeoutSec     = 3600,
+    listenVolume       = 0.6,       -- how loud stems play from the panel, 0 to 1
     maxDownloads       = 3,         -- downloads running at the same time
     stemJobs           = 1,         -- stem analyses at the same time; each needs about 3 GB of graphics memory
     debug              = false,     -- enable !debug, !uistate, !click, !shot, !cmd and !delete in request.txt
@@ -31,6 +32,7 @@ local CFG = {
 local ROOT = (debug.getinfo(1, "S").source:match("^@(.*)[\\/]Scripts[\\/][^\\/]+$")) or "."
 local DL_DIR, JOB_DIR = ROOT .. "\\downloads", ROOT .. "\\jobs"
 local REQUEST_FILE, STATUS_FILE = ROOT .. "\\request.txt", ROOT .. "\\status.log"
+local LISTEN_FILE = ROOT .. "\\jobs\\listen.txt"
 
 local function fileExists(p) local f = io.open(p, "rb"); if f then f:close(); return true end return false end
 
@@ -120,7 +122,7 @@ local function pathName(o) local f = o:GetFullName(); return f:match("^%S+%s+(.+
 
 -- Downloads, stem analyses and game imports each run in their own lane, at the same time. The game can only
 -- import one song at a time, because the only way to find its new song object is by the order they appear.
-local analysing = {}  -- work folder -> true while the stem engine is busy with it
+local analysing = {}  -- work folder -> the stems that can still be played, while the stem engine is busy with it
 local finish
 local jobs = Jobs.new({ download = math.max(1, CFG.maxDownloads), engine = math.max(1, CFG.stemJobs), game = 1 }, os.time,
     function(job, err)
@@ -369,7 +371,7 @@ local function stemsThenImport(job)
         if job.results then return offerPick(job) end
         log("separating stems of '%s'", job.title)
         local t0 = os.time()
-        analysing[job.dir] = true
+        analysing[job.dir] = {}
         runEngine(job, nil, function(results, why)
             analysing[job.dir] = nil
             if not results then
@@ -607,6 +609,59 @@ local function saveSettings()
     if f then for _, k in ipairs(PANEL_SETTINGS) do f:write(k .. "=" .. tostring(CFG[k]) .. "\n") end f:close() end
 end
 
+-- Listening to stems: a small player outside the game follows LISTEN_FILE. The game's own song is paused
+-- meanwhile. Game thread only, except beatPlayer.
+local player            -- { id, what (picker.listening), beat, log, paused }
+local function music()
+    local m = FindFirstOf("PagodaMusicSubsystem")
+    return m and m:IsValid() and m or nil
+end
+
+local function beatPlayer()     -- also tells the player that the game is still there
+    player.beat = player.beat + 1
+    return writeFile(LISTEN_FILE, Stems.listenLine(player.id, player.beat, player.what))
+end
+
+local function stopListening()
+    if not player then return end
+    local paused = player.paused
+    player = nil
+    writeFile(LISTEN_FILE, "off")
+    local m = paused and music()
+    if m and m:IsSongPaused() then m:ResumeSong() end
+end
+
+local playerRuns = 0
+local function listen(what)
+    if not what then return stopListening() end
+    if player and player.what == what then beatPlayer(); return end
+    stopListening()
+    playerRuns = playerRuns + 1
+    player = { id = newId(), what = what, beat = 0, log = JOB_DIR .. "\\listen" .. playerRuns % 2 .. ".log" }
+    os.remove(player.log)
+    if not (beatPlayer() and Stems.startPlayer(LISTEN_FILE, player.id, player.log)) then
+        player = nil
+        return log("cannot play stems: cannot write to %s", JOB_DIR)
+    end
+    local m = music()
+    if m and m:IsSongPlaying() and not m:IsSongPaused() then m:PauseSong(); player.paused = true end
+end
+
+-- Once a second while listening.
+local function checkPlayer()
+    if not player then return end
+    beatPlayer()
+    local said = trim(readFile(player.log) or "")
+    if said == "" then return end
+    local failed = player
+    ExecuteInGameThread(function()
+        if player ~= failed then return end
+        log("cannot play stems: %s", said:match("([^\r\n]+)$"))
+        picker.closed()
+        UI.touch()
+    end)
+end
+
 local engineReady = Stems.available()
 picker = Picker.new(Stems, CFG, {
     engineReady = function() return engineReady end,
@@ -618,6 +673,13 @@ picker = Picker.new(Stems, CFG, {
     end,
     currentSong = currentSong,
     save = saveGrid,
+    listen = listen,
+    stemAudio = function(job)
+        local out = {}
+        for k in pairs(job.dir and (analysing[job.dir] or Stems.audio(job.dir)) or {}) do out[k] = true end
+        out.mix = job.file and fileExists(job.file) or nil
+        return out
+    end,
     tuneJob = function(song)
         local dir = fileExists(song.file) and Stems.workDir(song.file) or nil
         return { title = song.title, songId = song.songId, song = song, file = song.file, dir = dir, working = dir and analysing[dir],
@@ -633,7 +695,7 @@ picker = Picker.new(Stems, CFG, {
         if not job.dir then return log("the original audio of '%s' is missing, so its stems cannot be found", job.title) end
         if analysing[job.dir] then return end
         local dir, what = job.dir, combo and Stems.label(combo) or "the stems"
-        analysing[dir], job.working = true, true
+        analysing[dir], job.working = Stems.audio(dir), true
         local work = { title = job.title, file = job.file, dir = dir }
         log("analysing %s of '%s'", what, job.title)
         jobs.stage(work, "Waiting to analyse '" .. job.title .. "'")
@@ -665,6 +727,7 @@ UI.onOpen = function()
     picker.opened()
     lastPicked = pickedId()
 end
+UI.onClose = function() picker.closed() end
 UI.onClick = function(id)
     local filtering = picker.library
     picker.click(id)
@@ -744,6 +807,7 @@ LoopAsync(250, function()
     local ok, err = pcall(function()
         jobs.pump()
         loops = loops + 1
+        if loops % 4 == 0 then checkPlayer() end
         local req = loops % 4 == 0 and readFile(REQUEST_FILE)
         if req and trim(req) ~= "" then
             local f = io.open(REQUEST_FILE, "w"); if f then f:close() end
@@ -846,6 +910,11 @@ ExecuteInGameThread(function()
     local ok, n = pcall(UI.cleanupOrphans)
     if ok and n > 0 then log("removed %d leftover overlay(s) from a previous load", n) end
 end)
+-- The mod was reloaded while listening: the player ends by itself, but the game's song is still paused.
+if (readFile(LISTEN_FILE) or "off") ~= "off" then
+    writeFile(LISTEN_FILE, "off")
+    onGame(nil, function() local m = music(); if m and m:IsSongPaused() then m:ResumeSong() end end)
+end
 for _, job in ipairs(Stems.loadPending(PENDING_FILE)) do picker.add(job) end
 if #picker.ready > 0 then log("%d song(s) still waiting for you to pick a stem", #picker.ready) end
 if CFG.stemSync and not engineReady then log("stem engine not installed: songs import without stem sync (see README)") end

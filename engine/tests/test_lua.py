@@ -286,3 +286,16 @@ def test_sections_from_the_games_editor_are_left_alone(S):
     row = mod.withSaved(None, song).rows.saved
     g = mod.grid(row, lua.table(factor=2, sections=True))
     assert [(s.start, s.tempo) for s in g.sections.values()] == [(10.33, 180), (20.01, 260)] and g.tempo == 240
+
+
+def test_the_player_understands_what_the_mod_writes(S, tmp_path):
+    from discostems.player import read_state
+
+    (mod, lua, *_), song = S, tmp_path / "Bj\u00f6rk + 100% \u97f3.flac"
+    what = lua.table(keys=lua.table(bass=True, drums=True), jump=-20, file=str(song), dir=str(tmp_path / "stems"))
+    (tmp_path / "listen.txt").write_text(mod.listenLine("20261226001", 3, what), encoding="utf-8")
+    state = read_state(tmp_path / "listen.txt")
+    assert state == {"id": "20261226001", "beat": "3", "keys": ["drums", "bass"], "jump": -20.0, "song": song, "dir": tmp_path / "stems"}
+    for name in ("mix", "vocals"):
+        (tmp_path / "stems" / f"{name}.flac").touch()
+    assert dict(mod.audio(what.dir).items()) == {"vocals": True}

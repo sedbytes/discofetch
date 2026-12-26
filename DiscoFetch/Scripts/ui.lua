@@ -10,9 +10,9 @@ local MAX_LINES = 6
 
 -- Clickable controls. Binding a click callback crashes on UE 5.8, so each one is a check box drawn as
 -- plain text, and refresh() looks for boxes whose state is not what we last set: those were clicked.
-local POOLS = { options = 7, slots = 10, tweaks = 5, actions = 3 }
+local POOLS = { options = 7, slots = 10, listen = 8, seek = 2, tweaks = 5, actions = 3 }
 local controls = {}          -- pool name -> list of { box, label, id, on, off, shown, text }
-UI.getView, UI.onClick, UI.onFilter, UI.onOpen, UI.getStage = nil, nil, nil, nil, nil     -- set by main.lua
+UI.getView, UI.onClick, UI.onFilter, UI.onOpen, UI.onClose, UI.getStage = nil, nil, nil, nil, nil, nil     -- set by main.lua
 UI.viewDirty = true
 
 local ON, OFF, DISABLED = { 1.0, 0.35, 0.8, 1 }, { 0.88, 0.88, 0.94, 1 }, { 0.5, 0.48, 0.55, 1 }
@@ -203,6 +203,8 @@ function UI.build()
     addV(vbox, title, 14)
     buildPool(tree, vbox, "slots", true, 14, 6)
     buildPool(tree, vbox, "tweaks", false, 14, 10)
+    buildPool(tree, vbox, "listen", false, 14, 10)
+    buildPool(tree, vbox, "seek", false, 14, 6)
     local summary = text(tree, "", 14, { 1.0, 0.85, 0.3, 1 })
     addV(vbox, summary, 8)
     buildPool(tree, vbox, "actions", false, 17, 8)
@@ -271,7 +273,11 @@ function UI.setOpen(open)
         focusInput()
         local ok, err = pcall(function() if UI.onOpen then UI.onOpen() end end)
         if not ok then print("[DiscoFetch] panel: " .. tostring(err) .. "\n") end
-    else releaseInput() end
+    else
+        releaseInput()
+        local ok, err = pcall(function() if UI.onClose then UI.onClose() end end)
+        if not ok then print("[DiscoFetch] panel: " .. tostring(err) .. "\n") end
+    end
     UI.dirty, UI.viewDirty = true, true
 end
 

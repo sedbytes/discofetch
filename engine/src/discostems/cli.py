@@ -2,6 +2,7 @@
 
     discostems setup   --engine-dir DIR
     discostems analyze SONG --work DIR --engine-dir DIR [--combo drums+bass] [--device auto|cpu]
+    discostems play    FILE --id ID [--volume 0.6]
 
 analyze writes DIR/results.tsv. Progress goes to DIR/progress.txt as "<percent>\\t<text>", and a
 failure to DIR/error.txt as one line. With --combo it only adds that row, reusing the stems in
@@ -123,8 +124,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("song", type=Path)
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--combo", help="stems joined with +, e.g. drums+bass")
+    listen = sub.add_parser("play", help="play what the panel asks for (see player.py)")
+    listen.add_argument("file", type=Path)
+    listen.add_argument("--id", required=True)
+    listen.add_argument("--volume", type=float, default=0.6)
     args = parser.parse_args(argv)
 
+    if args.command == "play":
+        from .player import play
+
+        play(args.file, args.id, args.volume)
+        return 0
     if args.device == "cpu":
         os.environ["CUDA_VISIBLE_DEVICES"] = "-1"   # must be set before torch is imported
     if args.command == "setup":

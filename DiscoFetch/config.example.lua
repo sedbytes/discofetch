@@ -23,6 +23,9 @@ return {
     -- "auto" uses the NVIDIA graphics card if there is one. "cpu" never does; it is much slower.
     -- stemDevice = "auto",
 
+    -- How loud stems play when you listen to them in the panel, from 0 to 1.
+    -- listenVolume = 0.6,
+
     -- How many songs can download at the same time, and how many can have their stems analysed at the same
     -- time. Two analyses only help with plenty of free graphics memory (about 3 GB each on top of the game).
     -- maxDownloads = 3,

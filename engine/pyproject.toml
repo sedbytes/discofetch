@@ -13,6 +13,7 @@ dependencies = [
     "beat-this==1.1.0",
     "soundfile>=0.12",
     "soxr",
+    "sounddevice>=0.5",               # plays stems for the panel
     "numpy>=2",
 ]
 
