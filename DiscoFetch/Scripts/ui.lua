@@ -1,11 +1,22 @@
 -- DiscoFetch in-game UI: a UMG overlay built at runtime (no assets needed).
---   * Panel (Ctrl+F10): text box for a URL or search, live log, key hints.
+--   * Panel (Ctrl+F10): text box for a URL or search, live log, key hints, and the clickable
+--     controls described by picker.lua (UI.getView / UI.onClick).
 --   * Toast (top-right): current stage while a job runs, fades after completion.
 -- Every function here must run on the game thread.
 
 local UI = { open = false, lines = {}, stage = nil, stageUntil = 0, dirty = true }
 local W = {}                 -- widget refs
-local MAX_LINES = 8
+local MAX_LINES = 6
+
+-- Clickable controls. Binding a click callback crashes on UE 5.8, so each one is a check box drawn as
+-- plain text, and refresh() looks for boxes whose state is not what we last set: those were clicked.
+local POOLS = { options = 6, slots = 10, tweaks = 4, actions = 2 }
+local controls = {}          -- pool name -> list of { box, label, id, on, off, shown, text }
+UI.getView, UI.onClick, UI.onFilter = nil, nil, nil     -- set by main.lua
+UI.viewDirty = true
+
+local ON, OFF, DISABLED = { 1.0, 0.35, 0.8, 1 }, { 0.88, 0.88, 0.94, 1 }, { 0.5, 0.48, 0.55, 1 }
+local ACTION = { 0.45, 1.0, 0.6, 1 }
 
 local VIS_VISIBLE, VIS_COLLAPSED, VIS_HIT_TEST_INVISIBLE = 0, 1, 3
 
@@ -43,6 +54,90 @@ local function playerController()
     local pc = FindFirstOf("PlayerController")
     if valid(pc) then return pc end
 end
+
+-- Remove the default check box pictures, and show a faint rounded box under the mouse instead.
+local function styleBox(box)
+    for _, state in ipairs({ "Unchecked", "Checked", "Undetermined" }) do
+        for _, kind in ipairs({ "", "Hovered", "Pressed" }) do
+            local ok, err = pcall(function()
+                local brush = box.WidgetStyle[state .. kind .. "Image"]
+                brush.DrawAs = kind == "" and 0 or 4        -- nothing / rounded box
+                brush.TintColor = slateColor(1, 1, 1, kind == "" and 0 or 0.14)
+            end)
+            if not ok then print("[DiscoFetch] box style: " .. tostring(err) .. "\n"); return end
+        end
+    end
+end
+
+local function buildPool(tree, vbox, name, vertical, size, padTop)
+    local holder = new(vertical and "/Script/UMG.VerticalBox" or "/Script/UMG.HorizontalBox", tree)
+    addV(vbox, holder, padTop)
+    local list = {}
+    for i = 1, POOLS[name] do
+        local box = new("/Script/UMG.CheckBox", tree)
+        pcall(function() box.WidgetStyle.CheckBoxType = 1 end)      -- toggle button: no tiny square, the text shows the state
+        styleBox(box)
+        pcall(function() box.IsFocusable = false end)               -- keep the keyboard in the text box
+        local label = text(tree, "", size, OFF)
+        box:SetContent(label)
+        if vertical then addV(holder, box, i > 1 and 3 or 0)
+        else
+            local slot = holder:AddChildToHorizontalBox(box)
+            pcall(function() slot:SetPadding(margin(0, 0, 22, 0)) end)
+        end
+        box:SetVisibility(VIS_COLLAPSED)
+        list[i] = { box = box, label = label, on = false, shown = false }
+    end
+    controls[name] = list
+end
+
+local function drawPool(name, items)
+    for i, c in ipairs(controls[name]) do
+        local item = items[i]
+        if item then
+            local on = item.on and true or false
+            local str = name == "actions" and ("> " .. item.text) or name == "slots" and item.on == nil and item.text or ((on and "[x] " or "[  ] ") .. item.text)
+            local col = item.off and DISABLED or name == "actions" and ACTION or on and ON or OFF
+            c.id, c.off = item.id, item.off
+            if c.on ~= on then c.on = on; c.box:SetIsChecked(on) end
+            if c.text ~= str then c.text = str; c.label:SetText(FText(str)) end
+            if c.col ~= col then c.col = col; c.label:SetColorAndOpacity(slateColor(table.unpack(col))) end
+        else
+            c.id = nil
+        end
+        local show = item ~= nil
+        if c.shown ~= show then c.shown = show; c.box:SetVisibility(show and VIS_VISIBLE or VIS_COLLAPSED) end
+    end
+end
+
+local function drawLine(widget, str)
+    widget:SetText(FText(str or ""))
+    widget:SetVisibility(str and VIS_HIT_TEST_INVISIBLE or VIS_COLLAPSED)
+end
+
+local function drawView()
+    if not UI.getView then return end
+    local v = UI.getView()
+    for name in pairs(POOLS) do drawPool(name, v[name] or {}) end
+    drawLine(W.title, v.title)
+    drawLine(W.summary, v.summary)
+end
+
+-- Report at most one click per call; the click can change what every other control means.
+local function pollClicks()
+    for _, list in pairs(controls) do
+        for _, c in ipairs(list) do
+            if c.shown and c.box:IsChecked() ~= c.on then
+                c.box:SetIsChecked(c.on)
+                pcall(function() W.box:SetKeyboardFocus() end)
+                if c.id and not c.off and UI.onClick then UI.onClick(c.id); UI.viewDirty = true end
+                return
+            end
+        end
+    end
+end
+
+function UI.touch() UI.viewDirty = true end
 
 function UI.build()
     if valid(W.root) then
@@ -102,6 +197,16 @@ function UI.build()
 
     addV(vbox, text(tree, "Enter  fetch & import      Esc  close      Ctrl+F10  toggle", 13, { 0.55, 0.9, 1.0, 1 }), 8)
 
+    controls = {}
+    buildPool(tree, vbox, "options", false, 14, 12)
+    local title = text(tree, "", 16, { 1.0, 0.85, 0.3, 1 })
+    addV(vbox, title, 14)
+    buildPool(tree, vbox, "slots", true, 14, 6)
+    buildPool(tree, vbox, "tweaks", false, 14, 10)
+    local summary = text(tree, "", 14, { 1.0, 0.85, 0.3, 1 })
+    addV(vbox, summary, 8)
+    buildPool(tree, vbox, "actions", false, 17, 8)
+
     local logText = text(tree, "", 14, { 0.9, 0.9, 0.9, 1 })
     pcall(function() logText:SetAutoWrapText(true) end)
     local logSizer = new("/Script/UMG.SizeBox", tree)
@@ -125,8 +230,9 @@ function UI.build()
     toast:SetVisibility(VIS_COLLAPSED)
     root:AddToViewport(1000)
 
-    W = { root = root, panel = panel, box = box, log = logText, toast = toast, toastText = toastText }
-    UI.dirty = true
+    W = { root = root, panel = panel, box = box, log = logText, toast = toast, toastText = toastText,
+          title = title, summary = summary }
+    UI.dirty, UI.viewDirty = true, true
     return true
 end
 
@@ -162,7 +268,7 @@ function UI.setOpen(open)
     UI.open = open
     W.panel:SetVisibility(open and VIS_VISIBLE or VIS_COLLAPSED)
     if open then focusInput() else releaseInput() end
-    UI.dirty = true
+    UI.dirty, UI.viewDirty = true, true
 end
 
 function UI.toggle() UI.setOpen(not UI.open) end
@@ -194,7 +300,17 @@ function UI.clearStage(afterSec)
     UI.dirty = true
 end
 
+-- Panel controls: clicks, then the filter text, then redraw. An error here must not stop the log or toast.
+local function refreshControls()
+    if not UI.open or not valid(W.root) then return end
+    pollClicks()
+    if UI.onFilter and UI.onFilter(W.box:GetText():ToString()) then UI.viewDirty = true end
+    if UI.viewDirty then UI.viewDirty = false; drawView() end
+end
+
 function UI.refresh()
+    local ok, err = pcall(refreshControls)
+    if not ok then print("[DiscoFetch] panel: " .. tostring(err) .. "\n") end
     if UI.stage and os.time() >= UI.stageUntil then UI.stage = nil; UI.dirty = true end
     if not UI.dirty then return end
     if not UI.open and not UI.stage then
